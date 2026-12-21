@@ -43,6 +43,8 @@ Azure CycleCloud で起動した Ubuntu の Slurm クラスタに、通常 VM �
    `Extends = gpu` により、VM サイズ（`MachineType`）、スケール上限（`MaxCoreCount`）、イメージなどを既存の `gpu` から引き継ぎます。この例では、`gpu` が `Standard_NC24ads_A100_v4` を使う設定になっていることが前提です。`gpuspot` を最大 1 台に制限する設定は追加していないため、継承元の上限も確認してください。`Interruptible = true` は [`gpuspot` で Spot を使う設定](https://learn.microsoft.com/azure/cyclecloud/how-to/use-spot-instances?view=cyclecloud-8)で、既存の `gpu` の設定は変えません。`slurm.partition = gpuspot` は Slurm 側のパーテーション名です。`MaxPrice = -1` は価格上限による Eviction を避ける設定で、無料になるわけでも、容量都合の Eviction を防げるわけでもありません。
 3. 停止済みの**検証対象**のクラスタに反映します。例の `slurm-lab` は実際の検証クラスタ名、`slurm` はテンプレート内の `[cluster ...]` の名称に置き換えます。`--force` は既存定義を更新するので、本番では変更管理に従ってください。
 
+   `-f` に渡す `modified-slurm.txt` は、既存クラスタのテンプレート原本をコピーし、手順 2 の `[[nodearray gpuspot]]` を追記した**テンプレート全体**です。追記したブロックだけのファイルではありません。ファイル名は例なので、編集済みのファイルが `slurm.txt` なら `-f ./slurm.txt` に置き換えます。一方、`-p` には `cyclecloud export_parameters` で出力した JSON を渡し、既存クラスタのパラメーター値を引き継ぎます。
+
    ```bash
    umask 077
    cyclecloud export_parameters slurm-lab > slurm-lab-parameters.json

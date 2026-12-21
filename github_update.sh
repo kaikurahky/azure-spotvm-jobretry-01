@@ -1,0 +1,1 @@
+/home/hikurais/utilities/github_update.sh

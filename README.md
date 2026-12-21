@@ -153,7 +153,7 @@ $HOME/
    cyclecloud project upload my-locker
    ```
 
-4. **CycleCloud の画面で、既存の Scheduler Cluster-Init を残したまま追加する。** クラスタの **Edit → Advanced Settings → Scheduler Cluster-Init** を開きます。`slurm:scheduler:4.0.12` のような既存の項目は Scheduler の構成に使われているので、削除も置き換えもしません。行の右にある **`+`** で入力欄を増やし、**追加した欄の Browse** から、アップロードした `slurm-spot-retry:default:1.0.0` を選びます。既存項目と追加項目の両方が表示されていることを確認して **Save** します。別のノードの Cluster-Init 欄や **Cloud-init** タブは変更しません。
+4. **CycleCloud の画面で、既存の Scheduler Cluster-Init を残したまま追加する。** クラスタの **Edit → Advanced Settings → Scheduler Cluster-Init** を開きます。`slurm:scheduler:4.0.12` のような既存の項目は Scheduler の構成に使われているので、削除も置き換えもしません。行の右にある **`+`** で入力欄を増やし、**追加した欄の Browse** から、アップロードした `slurm-spot-retry:default:1.0.0` を選びます。既存項目と追加項目の両方が表示されていることを確認して **Save** します。（忘れないように！）別のノードの Cluster-Init 欄や **Cloud-init** タブは変更しません。
 
    ![CycleCloud の Advanced Settings 画面全体。Scheduler Cluster-Init に既存と追加の2項目が表示されている](./scheduler-cluster-init-full.png)
 

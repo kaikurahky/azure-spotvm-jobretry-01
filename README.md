@@ -19,7 +19,7 @@ Azure CycleCloud で起動した Ubuntu の Slurm クラスタに、通常 VM �
 
 - **CycleCloud 管理者**：検証用クラスタ、または既存環境と分離した複製を用意します。以下のテンプレート操作は [CycleCloud Slurm プロジェクト 4.x](https://learn.microsoft.com/azure/cyclecloud/slurm-4?view=cyclecloud-8) 向けです。CycleCloud 本体、Slurm プロジェクト、Slurm 本体のバージョンは別々なので記録してください。Slurm 本体は `sinfo --version` で確認できます。
 - **Azure 管理者**：対象サブスクリプションとリージョンで `Standard_NC24ads_A100_v4` を利用できるか、Spot の vCPU クォータが VM 1 台分（24 vCPU）以上か確認します。SKU が表示され、クォータに空きがあっても、実際の Spot 容量は保証されません。
-- **Slurm 管理者**：[ジョブ会計](https://learn.microsoft.com/azure/cyclecloud/slurm-4-operations?view=cyclecloud-8#configure-slurm-job-accounting)を有効にし、終了後のジョブを投入者が `sacct` で読めるようにします。`AccountingStorageType = accounting_storage/slurmdbd` は `scontrol show config` で確認できます。構成値だけでなく、Step 4 で終了ジョブが記録されることも確認します。
+- **Slurm 管理者**：[ジョブアカウンティング機能](https://learn.microsoft.com/azure/cyclecloud/slurm-4-operations?view=cyclecloud-8#configure-slurm-job-accounting)を有効にし、終了後のジョブを投入者が `sacct` で読めるようにします。`AccountingStorageType = accounting_storage/slurmdbd` は `scontrol show config` で確認できます。構成値だけでなく、Step 4 で終了ジョブが記録されることも確認します。
 - **ジョブ投入者**：Spot ではないログインノードを使います。ログインノードと計算ノードの両方に `python3`（3.8 以降）と Bash があり、共有ホームなどが**同じ絶対パス**で見えることを確認します。Eviction の証跡は両方のノードから見える共有ファイルシステムに保存します。VM の `/tmp` やローカルディスクは使いません。
 
 この記事で使う正式な SKU 名は [`Standard_NC24ads_A100_v4`](https://learn.microsoft.com/azure/virtual-machines/sizes/gpu-accelerated/nca100v4-series) です。A100 80 GB を 1 枚搭載します。`NC24_A100_v4` はテンプレートに指定しないでください。

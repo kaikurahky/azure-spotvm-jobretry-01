@@ -20,7 +20,7 @@ Azure CycleCloud で起動した Ubuntu の Slurm クラスタに、通常 VM �
 - **CycleCloud 管理者**：検証用クラスタ、または既存環境と分離した複製を用意します。以下のテンプレート操作は [CycleCloud Slurm プロジェクト 4.x](https://learn.microsoft.com/azure/cyclecloud/slurm-4?view=cyclecloud-8) 向けです。CycleCloud 本体、Slurm プロジェクト、Slurm 本体のバージョンは別々なので記録してください。Slurm 本体は `sinfo --version` で確認できます。
 - **Azure 管理者**：対象サブスクリプションとリージョンで `Standard_NC24ads_A100_v4` を利用できるか、Spot の vCPU クォータが VM 1 台分（24 vCPU）以上か確認します。SKU が表示され、クォータに空きがあっても、実際の Spot 容量は保証されません。
 - **Slurm 管理者**：[ジョブアカウンティング機能](https://learn.microsoft.com/azure/cyclecloud/slurm-4-operations?view=cyclecloud-8#configure-slurm-job-accounting)を有効にし、終了後のジョブを投入者が `sacct` で読めるようにします。`AccountingStorageType = accounting_storage/slurmdbd` は `scontrol show config` で確認できます。構成値だけでなく、Step 4 で終了ジョブが記録されることも確認します。
-- **ジョブ投入者**：Spot ではないログインノードを使います。ログインノードと計算ノードの両方に `python3`（3.8 以降）と Bash があり、共有ホームなどが**同じ絶対パス**で見えることを確認します。Eviction の証跡は両方のノードから見える共有ファイルシステムに保存します。VM の `/tmp` やローカルディスクは使いません。
+- **ジョブ投入者**：Spot ではないノードから投入します。この記事では Scheduler ノードに SSH して投入します。Scheduler と計算ノードの両方に `python3`（3.8 以降）と Bash があり、共有ホームなどが**同じ絶対パス**で見えることを確認します。Eviction の証跡は両方のノードから見える共有ファイルシステムに保存します。VM の `/tmp` やローカルディスクは使いません。
 
 この記事で使う正式な SKU 名は [`Standard_NC24ads_A100_v4`](https://learn.microsoft.com/azure/virtual-machines/sizes/gpu-accelerated/nca100v4-series) です。A100 80 GB を 1 枚搭載します。`NC24_A100_v4` はテンプレートに指定しないでください。
 
@@ -66,18 +66,99 @@ Azure CycleCloud で起動した Ubuntu の Slurm クラスタに、通常 VM �
 
 ## Step 3. ジョブ監視を準備する
 
-[spot-retry.py](./spot-retry.py)、[spot-retry.ini](./spot-retry.ini)、[demo-workload.sh](./demo-workload.sh) を共有ホーム上の一つのディレクトリに置き、そのディレクトリへ移動します。管理者権限は不要です。設定は起動時に読み込み、実行中にファイルを書き換えてもその実行には反映されません。
+**管理者が再投入回数を決め、一般ユーザーは実行したいジョブだけを指定します。** 監視用のサービスを常駐させる必要はありません。ユーザーが Step 4 のコマンドを実行すると、Scheduler ノードでそのジョブ専用の監視が始まります。
 
-```ini
-[spot]
-spot_retry = 3
+| ファイル | 置き場所 | 役割 |
+|---|---|---|
+| [spot-retry.py](./spot-retry.py) | Scheduler の `/usr/local/lib/spot-retry/` | 管理者が配布する投入、監視コマンド |
+| [spot-retry.ini](./spot-retry.ini) | Scheduler の `/etc/slurm-spot-retry/` | Cluster-Init が管理者の設定を配置するファイル |
+| [demo-workload.sh](./demo-workload.sh) | ユーザーの共有ホーム | GPU 上で実行する検証ジョブ。実運用では自分の Bash スクリプトに置き換える |
+
+### 3-1. 管理者：Scheduler の Cluster-Init で自動配置する
+
+同じ VM を再起動するだけなら、通常 `/etc` の内容は残ります。ただし、CycleCloud の **Terminate → Start** などで Scheduler が新しい OS ディスクから作り直されると、手動で置いたファイルは残らないことがあります。そこで、管理者が原本を Scheduler の外で管理し、[CycleCloud の Cluster-Init](https://learn.microsoft.com/azure/cyclecloud/how-to/projects?view=cyclecloud-8) で起動時に配置します。
+
+1. **管理端末で Cluster-Init プロジェクトを作る。** CycleCloud CLI を構成済みの端末で、この記事のサンプル2ファイルがあるディレクトリから実行します。`default` は `project init` が作る初期化手順の名前です。
+
+   ```bash
+   cyclecloud project init slurm-spot-retry
+   cd slurm-spot-retry
+   cp ../spot-retry.py ../spot-retry.ini specs/default/cluster-init/files/
+   ```
+
+   管理者は `specs/default/cluster-init/files/spot-retry.ini` を編集します。これが設定の原本です。
+
+   ```ini
+   [spot]
+   spot_retry = 3
+   ```
+
+   `3` は初回を除いた回数です。すべての試行が Eviction で中断した場合は合計4回投入します。`0` なら再投入しません。
+
+2. **ファイルを配置するスクリプトを書く。** プロジェクト内の `specs/default/cluster-init/scripts/10-install-spot-retry.sh` に次を保存します。`CYCLECLOUD_SPEC_PATH` は Cluster-Init 実行時に CycleCloud が渡すディレクトリです。
+
+   ```bash
+   #!/usr/bin/env bash
+   set -euo pipefail
+
+   source_dir="${CYCLECLOUD_SPEC_PATH:?Run this script from CycleCloud Cluster-Init}/files"
+   install -d -o root -g root -m 0755 /usr/local/lib/spot-retry /etc/slurm-spot-retry
+   install -o root -g root -m 0644 "$source_dir/spot-retry.py" \
+     /usr/local/lib/spot-retry/spot-retry.py
+   install -o root -g root -m 0644 "$source_dir/spot-retry.ini" \
+     /etc/slurm-spot-retry/spot-retry.ini
+   ```
+
+3. **プロジェクトをアップロードする。** 同じプロジェクトディレクトリで、`project.ini` の `version` が `1.0.0` であることを確認します。Locker は CycleCloud が起動時に初期化ファイルを取得するためのストレージです。`cyclecloud locker list` で候補を確認し、`my-locker` を **Scheduler が使用する Locker の名前**に置き換えます。初期化スクリプトは管理者権限で実行されるため、プロジェクトとアップロード先の書き込み権限は管理者に限定してください。
+
+   ```bash
+   chmod 0755 specs/default/cluster-init/scripts/10-install-spot-retry.sh
+   cyclecloud locker list
+   cyclecloud project upload my-locker
+   ```
+
+4. **編集済みのクラスタテンプレートで Scheduler に紐付ける。** Step 2 で使ったテンプレートの**既存の** `[[node scheduler]]` の中に、次の 1 行だけを追加します。既存の Cluster-Init 定義と同じ階層に置き、`[[node scheduler]]` 自体は追加しません。`gpuspot` や `gpu` のノード配列には追加しません。
+
+   ```ini
+   [[[cluster-init slurm-spot-retry:default:1.0.0]]]
+   ```
+
+   `slurm-spot-retry` はプロジェクト名、`default` は初期化手順の名前、`1.0.0` はアップロードした版です。[Step 2 と同じ手順](#step-2-テンプレートから-gpuspot-を作る)でテンプレート全体を再インポートします。**再作成後の自動配置を検証する場合は、ジョブがない専用の検証クラスタで Scheduler を新規プロビジョニング**してください。既存 VM の再起動だけでは、再作成されたときにファイルが戻ることまでは検証できません。
+
+5. **新しく起動した Scheduler で確認する。** `azureuser` などの一般ユーザーで SSH 接続し、次のコマンドを実行します。`stat` で両方のファイルが `root:root`、権限が `644` になっていること、`grep` で設定値が `spot_retry = 3` であることを確認します。
+
+   ```bash
+   stat -c '%U:%G %a %n' \
+     /usr/local/lib/spot-retry/spot-retry.py /etc/slurm-spot-retry/spot-retry.ini
+   grep '^spot_retry' /etc/slurm-spot-retry/spot-retry.ini
+   ```
+
+   ファイルがなければ、まずテンプレートが参照する版と Locker のアップロード先を照合し、Scheduler の Cluster-Init ログ（`$JETPACK_HOME/logs/cluster-init/slurm-spot-retry/default/`）を確認します。
+
+   **後から回数を変える場合**は、プロジェクト内の原本を更新し、`project.ini` の版を上げてアップロードし、テンプレートの参照も新しい版に変えます。これで次に作り直す Scheduler にも新しい値が入ります。すでに稼働中の Scheduler にすぐ適用したい場合は、管理者が同じ設定を `/etc/slurm-spot-retry/spot-retry.ini` にも反映します。Cluster-Init は既存ノードで毎回再実行されるわけではなく、監視スクリプトも設定を起動時に1回だけ読むため、変更後の値が使われるのは**次に起動した監視**からです。
+
+### 3-2. 一般ユーザー：共有ホームに実行するジョブを置く
+
+通常のユーザー（例：`azureuser`）で Scheduler に接続します。共有ホーム上に作業用ディレクトリを作り、[demo-workload.sh](./demo-workload.sh) をその中に置きます。ホームが計算ノードと共有されていない環境では、両方のノードから同じ絶対パスで見える領域を使ってください。
+
+```bash
+mkdir -p "$HOME/spot-jobs"
+cd "$HOME/spot-jobs"
+ls -l ./demo-workload.sh
+test -r /etc/slurm-spot-retry/spot-retry.ini \
+  && test ! -w /etc/slurm-spot-retry/spot-retry.ini \
+  && echo 'Retry policy is readable but not writable'
 ```
 
-`spot_retry = 0` なら再投入はなく、初回の Eviction で上限到達を記録します。通常は宛先を指定せずに実行します。実行元に送信可能な `/usr/sbin/sendmail` 互換のメール転送エージェントが**すでにある場合だけ**、`--email <宛先>` を追加すると再投入の上限到達時にもメールを送れます。
+ここまでで投入の準備は完了です。一般ユーザーは [spot-retry.ini](./spot-retry.ini) を自分の作業ディレクトリにコピーする必要はありません。Step 4 の起動時に、監視スクリプトが計算ノード側で使うコードを共有の `runs/` 以下へ自動でコピーします。設定ファイルはコピーしないため、計算ノードに管理者用ファイルを個別に配置する必要はありません。
+
+配布したコマンドには回数や設定ファイルを上書きするオプションはありません。ただし、**この上限が適用されるのは配布したコマンドによる自動再投入だけ**です。一般ユーザーが直接 `sbatch` したり、自前のスクリプトで再投入したりすることまで禁止するには、投入経路や再投入の制御を管理者側に集約する別の設計が必要です。
+
+通常は SMTP なしで実行します。Scheduler に送信可能な `/usr/sbin/sendmail` 互換のメール転送エージェントが**すでにある場合だけ**、`--email <宛先>` を追加すると再投入の上限到達時にもメールを送れます。
 
 ### 再投入の仕組み
 
-1. ログインノードの監視プロセスが `--partition=gpuspot --gres=gpu:1 --no-requeue` 付きで投入します。会計から終了状態を確認してから次を投入するため、同じ試行を監視側のポーリングだけで二重に投入することはありません。管理者設定や別の自動化で requeue していないことは、検証時に `scontrol show job` の `Requeue=0` と複数試行の Job ID で確認します。
+1. Scheduler 上の監視プロセスが `--partition=gpuspot --gres=gpu:1 --no-requeue` 付きで投入します。会計から終了状態を確認してから次を投入するため、同じ試行を監視側のポーリングだけで二重に投入することはありません。管理者設定や別の自動化で requeue していないことは、検証時に `scontrol show job` の `Requeue=0` と複数試行の Job ID で確認します。
 2. 計算ノード側は GPU を確認してから処理を開始します。実行中は Azure の [Scheduled Events](https://learn.microsoft.com/azure/virtual-machines/linux/scheduled-events) を約 2 秒間隔で読みます。同じグループの別 VM 向けのイベントも届くため、`Resources` に自 VM の IMDS `compute.name` が含まれる `Preempt` だけを記録します。`preempt.json` は試行ごとの共有ディレクトリに保存します。CycleCloud 自身もイベントを読むため、このサンプルは **GET のみ**で、イベントを承認しません。
 3. 監視側は同じ Job ID の `preempt.json` と Slurm の `NODE_FAIL` の両方がある場合だけ再投入します。Slurm の `PREEMPTED` は Azure の `Preempt` とは別で、Slurm のスケジューリングポリシーでも起こり得ます。正常終了は、直前に `Preempt` が記録されていても成功です。Spot 容量が取れず `PENDING` が続く場合、このサンプルは待機を継続します。不要になった場合は投入者が該当の Job ID をキャンセルします。
 
@@ -85,11 +166,12 @@ spot_retry = 3
 
 ## Step 4. まず Eviction なしで動かす
 
-検証クラスタのログインノードで実行します。SSH の切断で監視を止めないよう、必要なら `tmux new -s spot-test` で作ったセッション内で実行してください。`tmux` はログインノードの再起動には耐えません。
+検証クラスタの Scheduler で、**一般ユーザーのまま、`sudo` を付けずに**実行します。`--work-root` は実行ログと Eviction の証跡を保存する共有ディレクトリ、最後の引数は実行したい Bash スクリプトです。SSH の切断で監視を止めないよう、必要なら `tmux new -s spot-test` で作ったセッション内で実行してください。`tmux` は Scheduler の再起動には耐えません。
 
 ```bash
+cd "$HOME/spot-jobs"
 umask 077
-python3 -u ./spot-retry.py --config ./spot-retry.ini \
+python3 -I -u /usr/local/lib/spot-retry/spot-retry.py \
   --work-root "$PWD/runs" ./demo-workload.sh
 ```
 

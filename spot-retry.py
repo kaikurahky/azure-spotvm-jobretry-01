@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,7 @@ from email.message import EmailMessage
 from pathlib import Path
 
 IMDS = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+POLICY_PATH = Path("/etc/slurm-spot-retry/spot-retry.ini")
 TERMINAL = {
     "BOOT_FAIL", "CANCELLED", "COMPLETED", "DEADLINE", "FAILED",
     "NODE_FAIL", "OUT_OF_MEMORY", "PREEMPTED", "REVOKED", "TIMEOUT",
@@ -125,7 +127,7 @@ def outcome(state, exit_code, event_seen):
 
 def supervise(args):
     config = configparser.ConfigParser(interpolation=None)
-    with args.config.open(encoding="utf-8") as source:
+    with POLICY_PATH.open(encoding="utf-8") as source:
         config.read_file(source)
     policy = config["spot"]
     retries = policy.getint("spot_retry")
@@ -141,14 +143,15 @@ def supervise(args):
     if not args.workload.is_file():
         raise ValueError("workload must be a readable Bash script on the shared filesystem")
     workload = args.workload.resolve()
-    script = Path(__file__).resolve()
     args.work_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix="spot-", dir=args.work_root.resolve()))
     print(f"Run directory: {run}")
+    worker_script = run / "spot-retry-worker.py"
+    shutil.copyfile(Path(__file__).resolve(), worker_script)
     for retry in range(retries + 1):
         attempt = run / f"attempt-{retry}"
         attempt.mkdir()
-        payload = shlex.join(["exec", "python3", str(script), "_worker",
+        payload = shlex.join(["exec", "python3", str(worker_script), "_worker",
                               str(attempt), str(workload)])
         job = command(
             "sbatch", "--parsable", "--partition=gpuspot", "--nodes=1",
@@ -182,7 +185,6 @@ def main():
     if len(sys.argv) == 4 and sys.argv[1] == "_worker":
         return worker(Path(sys.argv[2]), Path(sys.argv[3]))
     parser = argparse.ArgumentParser(description="Run one single-node GPU workload on gpuspot")
-    parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--work-root", type=Path, required=True)
     parser.add_argument("--email", help="optional retry-exhaustion email; requires a configured MTA")
     parser.add_argument("workload", type=Path)

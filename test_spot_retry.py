@@ -37,10 +37,23 @@ class SpotRetryTest(unittest.TestCase):
                 self.assertEqual(spot.outcome(state, exit_code, event), "other-failure")
         self.assertEqual(spot.outcome("COMPLETED", "0:0", True), "success")
 
-    def test_monitor_waits_through_pending_and_configuring(self):
-        states = [(None, None), ("PENDING", "0:0"), ("CONFIGURING", "0:0"), ("COMPLETED", "0:0")]
-        with patch.object(spot, "accounting", side_effect=states), patch.object(spot.time, "sleep"):
-            self.assertEqual(spot.monitor("123"), ("COMPLETED", "0:0"))
+    def test_monitor_reads_controller_through_cleanup_until_node_failure(self):
+        states = ["PENDING", "CONFIGURING", "COMPLETING", "NODE_FAIL"]
+        records = [SimpleNamespace(stdout=f"JobId=123 JobName=wrap JobState={state} Reason=None "
+                                    "Dependency=(null) Requeue=0 ExitCode=0:0\n")
+                   for state in states]
+        with patch.object(spot, "command", side_effect=records) as run, patch.object(spot.time, "sleep"):
+            self.assertEqual(spot.monitor("123"), ("NODE_FAIL", "0:0"))
+        self.assertEqual([call.args for call in run.call_args_list],
+                         [("scontrol", "-o", "show", "job", "123")] * len(states))
+
+    def test_monitor_stops_when_controller_no_longer_knows_job(self):
+        error = subprocess.CalledProcessError(
+            1, ["scontrol"], stderr="slurm_load_jobs error: Invalid job id specified\n"
+        )
+        with patch.object(spot, "command", side_effect=error):
+            with self.assertRaisesRegex(RuntimeError, r"job=123: .*not retrying.*Invalid job id"):
+                spot.monitor("123")
 
     def test_cli_rejects_user_config_override(self):
         result = subprocess.run(

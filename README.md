@@ -19,7 +19,7 @@ Azure CycleCloud で起動した Ubuntu の Slurm クラスタに、通常 VM �
 
 - **CycleCloud 管理者**：検証用クラスタ、または既存環境と分離した複製を用意します。以下のテンプレート操作は [CycleCloud Slurm プロジェクト 4.x](https://learn.microsoft.com/azure/cyclecloud/slurm-4?view=cyclecloud-8) 向けです。CycleCloud 本体、Slurm プロジェクト、Slurm 本体のバージョンは別々なので記録してください。Slurm 本体は `sinfo --version` で確認できます。
 - **Azure 管理者**：対象サブスクリプションとリージョンで `Standard_NC24ads_A100_v4` を利用できるか、Spot の vCPU クォータが VM 1 台分（24 vCPU）以上か確認します。SKU が表示され、クォータに空きがあっても、実際の Spot 容量は保証されません。
-- **Slurm 管理者**：[ジョブアカウンティング機能](https://learn.microsoft.com/azure/cyclecloud/slurm-4-operations?view=cyclecloud-8#configure-slurm-job-accounting)を有効にし、終了後のジョブを投入者が `sacct` で読めるようにします。`AccountingStorageType = accounting_storage/slurmdbd` は `scontrol show config` で確認できます。構成値だけでなく、Step 4 で終了ジョブが記録されることも確認します。
+- **Slurm 管理者**：ジョブアカウンティングや会計 DB は不要です。`AccountingStorageType = (null)` のまま使えます。代わりに、Slurm コントローラーが終了ジョブの情報を保持している間に、一般ユーザーが `scontrol` で自分のジョブの終了状態を読めることが前提です。
 - **ジョブ投入者**：Spot ではないノードから投入します。この記事では Scheduler ノードに SSH して投入します。Scheduler と計算ノードの両方に `python3`（3.8 以降）と Bash があり、共有ホームなどが**同じ絶対パス**で見えることを確認します。Eviction の証跡は両方のノードから見える共有ファイルシステムに保存します。VM の `/tmp` やローカルディスクは使いません。
 
 この記事で使う正式な SKU 名は [`Standard_NC24ads_A100_v4`](https://learn.microsoft.com/azure/virtual-machines/sizes/gpu-accelerated/nca100v4-series) です。A100 80 GB を 1 枚搭載します。`NC24_A100_v4` はテンプレートに指定しないでください。
@@ -171,6 +171,8 @@ $HOME/
 
    **後から回数を変える場合**は、プロジェクト内の原本を更新し、アップロードします。すでに稼働中の Scheduler にすぐ適用したい場合は、管理者が同じ設定を `/etc/slurm-spot-retry/spot-retry.ini` にも反映します。Cluster-Init は既存ノードで毎回再実行されるわけではなく、監視スクリプトも設定を起動時に1回だけ読むため、変更後の値が使われるのは**次に起動した監視**からです。
 
+   **以前の `sacct` を使う版を配置済みの場合**は、Cluster-Init プロジェクトの `files/spot-retry.py` をこの記事の最新版に差し替え、新しい版をアップロードして割り当て直します。稼働中の Scheduler ですぐ使う場合は、管理者が `/usr/local/lib/spot-retry/spot-retry.py` も更新します。今の回数を変えないのであれば、`spot-retry.ini` の上書きは不要です。
+
 ### 3-2. 一般ユーザー：共有ホームに実行するジョブを置く
 
 通常のユーザー（例：`azureuser`）で Scheduler に接続します。共有ホーム上に作業用ディレクトリを作り、[demo-workload.sh](./demo-workload.sh) をその中に置きます。ホームが計算ノードと共有されていない環境では、両方のノードから同じ絶対パスで見える領域を使ってください。
@@ -192,11 +194,19 @@ test -r /etc/slurm-spot-retry/spot-retry.ini \
 
 ### 再投入の仕組み
 
-1. Scheduler 上の監視プロセスが `--partition=gpuspot --gres=gpu:1 --no-requeue` 付きで投入します。会計から終了状態を確認してから次を投入するため、同じ試行を監視側のポーリングだけで二重に投入することはありません。管理者設定や別の自動化で requeue していないことは、検証時に `scontrol show job` の `Requeue=0` と複数試行の Job ID で確認します。
+1. Scheduler 上の監視プロセスが `--partition=gpuspot --gres=gpu:1 --no-requeue` 付きで投入します。[`scontrol -o show job`](https://slurm.schedmd.com/scontrol.html) で約 5 秒ごとに `JobState` と `ExitCode` を確認し、終了が確認できるまで次の試行は投入しません。管理者設定や別の自動化で requeue していないことは、`Requeue=0` と複数試行の Job ID で確認します。
 2. 計算ノード側は GPU を確認してから処理を開始します。実行中は Azure の [Scheduled Events](https://learn.microsoft.com/azure/virtual-machines/linux/scheduled-events) を約 2 秒間隔で読みます。同じグループの別 VM 向けのイベントも届くため、`Resources` に自 VM の IMDS `compute.name` が含まれる `Preempt` だけを記録します。`preempt.json` は試行ごとの共有ディレクトリに保存します。CycleCloud 自身もイベントを読むため、このサンプルは **GET のみ**で、イベントを承認しません。
 3. 監視側は同じ Job ID の `preempt.json` と Slurm の `NODE_FAIL` の両方がある場合だけ再投入します。Slurm の `PREEMPTED` は Azure の `Preempt` とは別で、Slurm のスケジューリングポリシーでも起こり得ます。正常終了は、直前に `Preempt` が記録されていても成功です。Spot 容量が取れず `PENDING` が続く場合、このサンプルは待機を継続します。不要になった場合は投入者が該当の Job ID をキャンセルします。
 
-**制約**：Azure の `Preempt` はベストエフォートです。通知が届かない、VM 停止までに共有ストレージへ書けない、利用中の構成で Slurm が `NODE_FAIL` 以外を記録する、といった場合は自動再投入しません。まず CycleCloud のイベントログと Slurm 会計を突き合わせてください。Eviction の見逃しを許容できないなら、VM の外で [CycleCloud の Event Grid イベント](https://learn.microsoft.com/azure/cyclecloud/how-to/event-grid)を永続化し、VM と Slurm ジョブの割り当てを照合する仕組みを別途設計します。`NODE_FAIL` だけで Eviction とみなすと、別のノード障害でも再投入されます。
+**終了状態を確認できる期間に注意してください。** `scontrol` が読むのは永続的な履歴ではなく、コントローラーが保持しているジョブ情報です。[`MinJobAge`](https://slurm.schedmd.com/slurm.conf.html#OPT_MinJobAge) は、終了したジョブの情報が削除対象になるまでの最短時間で、Slurm の既定値は 300 秒です。実際の設定は次のコマンドで確認できます。
+
+```bash
+scontrol show config | grep -Ei 'AccountingStorageType|MinJobAge'
+```
+
+監視は対象ジョブの終了まで動かしておきます。レコードが消えた場合や、コントローラーに問い合わせできない場合は、状態不明を Eviction とみなさず、エラーを出して再投入せずに停止します。再実行する前に `squeue` で元のジョブがまだ実行中でないか確認してください。
+
+**Azure 側の制約**：`Preempt` はベストエフォートです。通知が届かない、VM 停止までに共有ストレージへ書けない、Slurm が `NODE_FAIL` 以外を記録する、といった場合は自動再投入しません。CycleCloud のイベントログ、`preempt.json`、監視ログを突き合わせてください。Eviction の見逃しを許容できないなら、VM の外で [CycleCloud の Event Grid イベント](https://learn.microsoft.com/azure/cyclecloud/how-to/event-grid)を永続化し、VM と Slurm ジョブの割り当てを照合する仕組みを別途設計します。
 
 ## Step 4. まず Eviction なしで動かす
 
@@ -209,16 +219,15 @@ python3 -I -u /usr/local/lib/spot-retry/spot-retry.py \
   --work-root "$PWD/runs" ./demo-workload.sh
 ```
 
-1. 画面に出る `job=` の値を控え、別セッションで `JOB_ID` に設定します。`squeue` は実行中や待ち中、`sacct` は終了後の確認に使います。
+1. 画面に出る `job=` の値を控え、別セッションで `JOB_ID` に設定します。`squeue` は実行中や待ち中の確認に使い、終了状態は終了直後の `scontrol` または監視プロセスが出力したログで確認します。
 
    ```bash
    JOB_ID=123  # 実際の Job ID に置き換える
    squeue -j "$JOB_ID" -o '%.18i %.12P %.14T %R'
-   scontrol show job "$JOB_ID"
-   sacct -X -j "$JOB_ID" -o JobID,Partition,State,ExitCode,NodeList
+   scontrol -o show job "$JOB_ID"
    ```
 2. `Partition=gpuspot`、`Requeue=0`、割り当て先のノード名を確認します。CycleCloud のノード一覧から対応する Azure リソースを見つけ、Azure 側で VM サイズが `Standard_NC24ads_A100_v4`、優先度が `Spot` であることを確認します。名前が似ているだけの別 VM を選ばないでください。
-3. `runs/spot-…/attempt-0/slurm-<Job ID>.out` に A100 と `Ready for the eviction test` が出力されます。約 10 分後、`COMPLETED`、`ExitCode=0:0`、`outcome=success` を確認します。`attempt-1` は作られず、通知はありません。
+3. `runs/spot-…/attempt-0/slurm-<Job ID>.out` に A100 と `Ready for the eviction test` が出力されます。約 10 分後、終了直後の `scontrol` で `JobState=COMPLETED` と `ExitCode=0:0`、監視ログで `outcome=success` を確認します。終了状態がすでに消えている場合は、監視ログの `state=COMPLETED exit=0:0` を確認します。`attempt-1` は作られず、通知はありません。
 
 ## Step 5. Azure の Eviction を模擬する
 
@@ -239,14 +248,14 @@ python3 -I -u /usr/local/lib/spot-retry/spot-retry.py \
    ```
 
    API の成功だけでは Slurm の終了や再投入は確認できません。次の手順で別々に確認します。
-3. CycleCloud のイベントログ、`attempt-0/preempt.json` の `job`、`vm`、`event.EventId`、`sacct` の `NODE_FAIL` を確認します。その後、ログに `retry=1/3` と**異なる Job ID**が出れば初回の再投入は成功です。再投入した試行は別の VM に割り当てられ得るので、次の操作前に最新の割り当てを確認します。
+3. CycleCloud のイベントログ、`attempt-0/preempt.json` の `job`、`vm`、`event.EventId`、監視ログの `state=NODE_FAIL` を確認します。終了直後なら `scontrol -o show job "$JOB_ID"` でも `JobState=NODE_FAIL` を確認できます。その後、ログに `retry=1/3` と**異なる Job ID**が出れば初回の再投入は成功です。次の Eviction 操作前に、その Job ID の割り当て先を改めて確認します。
 4. 再投入後の試行をそのまま完走させ、`outcome=success` を確認します。上限を検証する場合は新たに投入し、初回と再投入 3 回のすべてについて、VM 上で `Ready for the eviction test` を確認した直後に上記操作を繰り返します。期待値は **異なる Job ID が合計 4 個**、`attempt-0` から `attempt-3` まで、`attempt-4` はなし、最後の実行ログに `outcome=retries-exhausted` と `retries_used=3` が出ることです。再投入先で `PENDING` が続く場合は検証未完了です。
 5. Eviction 以外の終了で再投入しないことも確認します。Eviction せずに `exit 1` で終わるワークロードを投入し、`FAILED`、`outcome=other-failure`、再投入なしを確認します。
 
-GitHub にあるサンプルのロジックだけを、Azure や Slurm がない環境で確認する場合は `python3 -B -m unittest -v test_spot_retry.py` を実行します。これは模擬入力の検証です。上記の VM 停止と会計記録は実機で別途確認してください。
+GitHub にあるサンプルのロジックだけを、Azure や Slurm がない環境で確認する場合は `python3 -B -m unittest -v test_spot_retry.py` を実行します。これは模擬入力の検証です。上記の VM 停止と `scontrol` から取得できる終了状態は実機で別途確認してください。
 
 ## 運用に入れる前に
 
 - 再投入はバッチの**先頭から**実行します。長時間の処理は共有ストレージにチェックポイントを保存し、次の試行で読み込ませます。途中まで書いた成果物の上書きや外部サービスへの二重書き込みを避ける設計が必要です。
 - 監視を中断しても投入済みジョブは残り得ます。`squeue -u "$USER" -p gpuspot` と実行ディレクトリを確認してから、必要な Job ID だけをキャンセルします。サンプルは監視プロセスの異常終了から自動復元しません。安易に自動起動すると二重投入になり得るため、常時運用にはジョブ管理状態と通知を永続化する仕組みを用意してください。
-- 検証後は保留中、実行中のジョブを確認し、専用の検証クラスタは不要になった時点で停止または廃止します。GPU VM のほか、スケジューラ、共有ストレージ、会計 DB も課金対象になり得ます。検証ログを公開するときは、メールアドレス、サブスクリプション ID、リソース名、内部ホスト名を除いてください。
+- 検証後は保留中、実行中のジョブを確認し、専用の検証クラスタは不要になった時点で停止または廃止します。GPU VM のほか、スケジューラや共有ストレージも課金対象になり得ます。検証ログを公開するときは、メールアドレス、サブスクリプション ID、リソース名、内部ホスト名を除いてください。

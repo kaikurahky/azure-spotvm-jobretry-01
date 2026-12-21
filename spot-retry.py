@@ -29,7 +29,7 @@ def command(*args, **kwargs):
 
 def slurm_env():
     return {key: value for key, value in os.environ.items()
-            if not key.startswith(("SBATCH_", "SACCT_"))
+            if not key.startswith(("SBATCH_", "SCONTROL_"))
             and key != "SLURM_CLUSTERS"}
 
 
@@ -85,19 +85,19 @@ def worker(attempt, workload):
         return process.returncode if process.returncode >= 0 else 128 - process.returncode
 
 
-def accounting(job):
-    output = command(
-        "sacct", "-n", "-P", "-X", "-j", job,
-        "--format=JobIDRaw,State%32,ExitCode", env=slurm_env(), capture_output=True,
-    ).stdout
-    states = []
-    for row in output.splitlines():
-        job_id, state, exit_code = row.split("|")
-        if job_id == job:
-            states.append((state.split()[0], exit_code))
-    if len(states) > 1:
-        raise RuntimeError(f"job={job}: ambiguous accounting records")
-    return states[0] if states else (None, None)
+def job_status(job):
+    try:
+        output = command("scontrol", "-o", "show", "job", job,
+                         env=slurm_env(), capture_output=True).stdout
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+        raise RuntimeError(f"job={job}: cannot read Slurm controller status; not retrying: "
+                           f"{error.stderr or error}") from error
+    ids = re.findall(r"(?:^|\s)JobId=(\S+)", output)
+    states = re.findall(r"(?:^|\s)JobState=([A-Z_]+)(?=\s|$)", output)
+    codes = re.findall(r"(?:^|\s)ExitCode=([0-9]+:[0-9]+)(?=\s|$)", output)
+    if ids != [job] or len(states) != 1 or len(codes) != 1:
+        raise RuntimeError(f"job={job}: missing or ambiguous Slurm controller status; not retrying")
+    return states[0], codes[0]
 
 
 def notify(address, subject, body):
@@ -111,7 +111,7 @@ def notify(address, subject, body):
 
 def monitor(job):
     while True:
-        state, exit_code = accounting(job)
+        state, exit_code = job_status(job)
         if state in TERMINAL:
             return state, exit_code
         time.sleep(5)

@@ -169,7 +169,7 @@ $HOME/
 
    ファイルがなければ、まず画面で選んだ版と Locker のアップロード先を照合し、Scheduler の Cluster-Init ログ（`$JETPACK_HOME/logs/cluster-init/slurm-spot-retry/default/`）を確認します。
 
-   **後から回数を変える場合**は、プロジェクト内の原本を更新し、`project.ini` の版を上げてアップロードします。画面では `slurm-spot-retry` の項目だけを新しい版に変更し、既存の `slurm:scheduler` は残します。すでに稼働中の Scheduler にすぐ適用したい場合は、管理者が同じ設定を `/etc/slurm-spot-retry/spot-retry.ini` にも反映します。Cluster-Init は既存ノードで毎回再実行されるわけではなく、監視スクリプトも設定を起動時に1回だけ読むため、変更後の値が使われるのは**次に起動した監視**からです。
+   **後から回数を変える場合**は、プロジェクト内の原本を更新し、アップロードします。すでに稼働中の Scheduler にすぐ適用したい場合は、管理者が同じ設定を `/etc/slurm-spot-retry/spot-retry.ini` にも反映します。Cluster-Init は既存ノードで毎回再実行されるわけではなく、監視スクリプトも設定を起動時に1回だけ読むため、変更後の値が使われるのは**次に起動した監視**からです。
 
 ### 3-2. 一般ユーザー：共有ホームに実行するジョブを置く
 

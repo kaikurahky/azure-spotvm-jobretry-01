@@ -155,7 +155,7 @@ $HOME/
 
 4. **CycleCloud の画面で、既存の Scheduler Cluster-Init を残したまま追加する。** クラスタの **Edit → Advanced Settings → Scheduler Cluster-Init** を開きます。`slurm:scheduler:4.0.12` のような既存の項目は Scheduler の構成に使われているので、削除も置き換えもしません。行の右にある **`+`** で入力欄を増やし、**追加した欄の Browse** から、アップロードした `slurm-spot-retry:default:1.0.0` を選びます。既存項目と追加項目の両方が表示されていることを確認して **Save** します。別のノードの Cluster-Init 欄や **Cloud-init** タブは変更しません。
 
-   ![Scheduler Cluster-Init の上段に既存の slurm:scheduler:4.0.12、下段に追加した slurm-spot-retry:default:1.0.0 が表示されている](./scheduler-cluster-init.png)
+   ![CycleCloud の Advanced Settings 画面全体。Scheduler Cluster-Init に既存と追加の2項目が表示されている](./scheduler-cluster-init-full.png)
 
    新しい項目が見つからない場合は、既存項目を変更せず、アップロードした Locker とプロジェクトの版を確認します。`Scheduler Cluster-Init` の画面設定は、標準テンプレートの `AdditionalClusterInitSpecs = $SchedulerClusterInitSpecs` 経由で Scheduler に渡されます。将来テンプレートを再インポートするときは、古いパラメーター JSON を使い回さず、画面で保存した後の状態を再エクスポートします。
 

@@ -78,13 +78,48 @@ Azure CycleCloud で起動した Ubuntu の Slurm クラスタに、通常 VM �
 
 同じ VM を再起動するだけなら、通常 `/etc` の内容は残ります。ただし、CycleCloud の **Terminate → Start** などで Scheduler が新しい OS ディスクから作り直されると、手動で置いたファイルは残らないことがあります。そこで、管理者が原本を Scheduler の外で管理し、[CycleCloud の Cluster-Init](https://learn.microsoft.com/azure/cyclecloud/how-to/projects?view=cyclecloud-8) で起動時に配置します。
 
-1. **管理端末で Cluster-Init プロジェクトを作る。** CycleCloud CLI を構成済みの端末で、この記事のサンプル2ファイルがあるディレクトリから実行します。`default` は `project init` が作る初期化手順の名前です。
+管理サーバーでは **既存の Slurm プロジェクト**と、今回追加する**再投入用プロジェクト**を別々に扱います。例えば、次のように異なる場所にあっても問題ありません。
+
+```text
+$HOME/
+├── cyclecloud_projects/cyclecloud-slurm/   # 既存。Step 2 で使った Slurm プロジェクト
+│   ├── project.ini
+│   └── templates/
+└── slurm-spot-retry/                      # 追加。Cluster-Init のアップロード元
+    ├── project.ini
+    └── specs/default/cluster-init/
+        ├── files/                         # spot-retry.py、spot-retry.ini
+        └── scripts/                       # 10-install-spot-retry.sh
+```
+
+`spot-retry.py` や初期化スクリプトを、既存の `cyclecloud-slurm/specs/` に入れる必要はありません。Step 2 で `gpuspot` を追加済みなら、以下の画面操作で Scheduler に初期化手順を追加するため、テンプレートを再編集する必要もありません。
+
+1. **管理端末で Cluster-Init プロジェクトを作り、サンプルを配置する。** ここでいう管理端末は CycleCloud CLI を実行するマシンです。SSH で管理サーバーに接続している場合、記事を開いている PC のファイルは、管理サーバーからは見えません。また、`cyclecloud project init` はプロジェクトのひな型を作るだけで、この記事のサンプルは取得しません。
 
    ```bash
+   cd "$HOME"
    cyclecloud project init slurm-spot-retry
-   cd slurm-spot-retry
-   cp ../spot-retry.py ../spot-retry.ini specs/default/cluster-init/files/
+   cd "$HOME/slurm-spot-retry"
+   mkdir -p specs/default/cluster-init/files
    ```
+
+   プロジェクトがすでにある場合は `project init` をやり直さず、`cd` と `mkdir -p` だけ実行します。`default` は初期化手順の名前です。
+
+   [spot-retry.py](./spot-retry.py) と [spot-retry.ini](./spot-retry.ini) が **PC 側にある場合**は、2 ファイルを保存したディレクトリで、SSH 接続先を実際のユーザー名と管理サーバー名に置き換えて転送します。直接 SSH 接続できない場合は、利用中の承認済みの転送方法で同じ場所に置きます。
+
+   ```bash
+   scp ./spot-retry.py ./spot-retry.ini \
+     azureuser@management-host:slurm-spot-retry/specs/default/cluster-init/files/
+   ```
+
+   **管理端末にすでにある場合**は、`scp` の代わりに、実際の保存先から `cp` します。次の `/path/to/downloads` は例です。コピー元を `../` と決め打ちしないでください。
+
+   ```bash
+   cp /path/to/downloads/spot-retry.py /path/to/downloads/spot-retry.ini \
+     "$HOME/slurm-spot-retry/specs/default/cluster-init/files/"
+   ```
+
+   管理端末で `ls -l "$HOME/slurm-spot-retry/specs/default/cluster-init/files/"` を実行し、2 ファイルがそろったことを確認します。
 
    管理者は `specs/default/cluster-init/files/spot-retry.ini` を編集します。これが設定の原本です。
 
@@ -112,20 +147,17 @@ Azure CycleCloud で起動した Ubuntu の Slurm クラスタに、通常 VM �
 3. **プロジェクトをアップロードする。** 同じプロジェクトディレクトリで、`project.ini` の `version` が `1.0.0` であることを確認します。Locker は CycleCloud が起動時に初期化ファイルを取得するためのストレージです。`cyclecloud locker list` で候補を確認し、`my-locker` を **Scheduler が使用する Locker の名前**に置き換えます。初期化スクリプトは管理者権限で実行されるため、プロジェクトとアップロード先の書き込み権限は管理者に限定してください。
 
    ```bash
+   cd "$HOME/slurm-spot-retry"
    chmod 0755 specs/default/cluster-init/scripts/10-install-spot-retry.sh
    cyclecloud locker list
    cyclecloud project upload my-locker
    ```
 
-4. **編集済みのクラスタテンプレートで Scheduler に紐付ける。** Step 2 で使ったテンプレートの**既存の** `[[node scheduler]]` の中に、次の 1 行だけを追加します。既存の Cluster-Init 定義と同じ階層に置き、`[[node scheduler]]` 自体は追加しません。`gpuspot` や `gpu` のノード配列には追加しません。
+4. **CycleCloud の画面で、既存の Scheduler Cluster-Init を残したまま追加する。** クラスタの **Edit → Advanced Settings → Scheduler Cluster-Init** を開きます。`slurm:scheduler:4.0.12` のような既存の項目は Scheduler の構成に使われているので、削除も置き換えもしません。行の右にある **`+`** で入力欄を増やし、**追加した欄の Browse** から、アップロードした `slurm-spot-retry:default:1.0.0` を選びます。既存項目と追加項目の両方が表示されていることを確認して **Save** します。別のノードの Cluster-Init 欄や **Cloud-init** タブは変更しません。
 
-   ```ini
-   [[[cluster-init slurm-spot-retry:default:1.0.0]]]
-   ```
+   新しい項目が見つからない場合は、既存項目を変更せず、アップロードした Locker とプロジェクトの版を確認します。`Scheduler Cluster-Init` の画面設定は、標準テンプレートの `AdditionalClusterInitSpecs = $SchedulerClusterInitSpecs` 経由で Scheduler に渡されます。将来テンプレートを再インポートするときは、古いパラメーター JSON を使い回さず、画面で保存した後の状態を再エクスポートします。
 
-   `slurm-spot-retry` はプロジェクト名、`default` は初期化手順の名前、`1.0.0` はアップロードした版です。[Step 2 と同じ手順](#step-2-テンプレートから-gpuspot-を作る)でテンプレート全体を再インポートします。**再作成後の自動配置を検証する場合は、ジョブがない専用の検証クラスタで Scheduler を新規プロビジョニング**してください。既存 VM の再起動だけでは、再作成されたときにファイルが戻ることまでは検証できません。
-
-5. **新しく起動した Scheduler で確認する。** `azureuser` などの一般ユーザーで SSH 接続し、次のコマンドを実行します。`stat` で両方のファイルが `root:root`、権限が `644` になっていること、`grep` で設定値が `spot_retry = 3` であることを確認します。
+5. **新しく起動した Scheduler で確認する。** 再作成後の自動配置を検証する場合は、ジョブがない専用の検証クラスタで Scheduler を新規プロビジョニングします。既存 VM の再起動だけでは、再作成されたときにファイルが戻ることまでは検証できません。`azureuser` などの一般ユーザーで SSH 接続し、次のコマンドを実行します。`stat` で両方のファイルが `root:root`、権限が `644` になっていること、`grep` で設定値が `spot_retry = 3` であることを確認します。
 
    ```bash
    stat -c '%U:%G %a %n' \
@@ -133,9 +165,9 @@ Azure CycleCloud で起動した Ubuntu の Slurm クラスタに、通常 VM �
    grep '^spot_retry' /etc/slurm-spot-retry/spot-retry.ini
    ```
 
-   ファイルがなければ、まずテンプレートが参照する版と Locker のアップロード先を照合し、Scheduler の Cluster-Init ログ（`$JETPACK_HOME/logs/cluster-init/slurm-spot-retry/default/`）を確認します。
+   ファイルがなければ、まず画面で選んだ版と Locker のアップロード先を照合し、Scheduler の Cluster-Init ログ（`$JETPACK_HOME/logs/cluster-init/slurm-spot-retry/default/`）を確認します。
 
-   **後から回数を変える場合**は、プロジェクト内の原本を更新し、`project.ini` の版を上げてアップロードし、テンプレートの参照も新しい版に変えます。これで次に作り直す Scheduler にも新しい値が入ります。すでに稼働中の Scheduler にすぐ適用したい場合は、管理者が同じ設定を `/etc/slurm-spot-retry/spot-retry.ini` にも反映します。Cluster-Init は既存ノードで毎回再実行されるわけではなく、監視スクリプトも設定を起動時に1回だけ読むため、変更後の値が使われるのは**次に起動した監視**からです。
+   **後から回数を変える場合**は、プロジェクト内の原本を更新し、`project.ini` の版を上げてアップロードします。画面では `slurm-spot-retry` の項目だけを新しい版に変更し、既存の `slurm:scheduler` は残します。すでに稼働中の Scheduler にすぐ適用したい場合は、管理者が同じ設定を `/etc/slurm-spot-retry/spot-retry.ini` にも反映します。Cluster-Init は既存ノードで毎回再実行されるわけではなく、監視スクリプトも設定を起動時に1回だけ読むため、変更後の値が使われるのは**次に起動した監視**からです。
 
 ### 3-2. 一般ユーザー：共有ホームに実行するジョブを置く
 

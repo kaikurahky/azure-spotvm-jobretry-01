@@ -27,7 +27,7 @@ def command(*args, **kwargs):
 
 def slurm_env():
     return {key: value for key, value in os.environ.items()
-            if not key.startswith(("SBATCH_", "SACCT_", "SCANCEL_"))
+            if not key.startswith(("SBATCH_", "SACCT_"))
             and key != "SLURM_CLUSTERS"}
 
 
@@ -50,22 +50,6 @@ def own_preempt(events, vm_name):
     )
 
 
-def gate(path, decision):
-    # One atomic create decides whether the payload may start.
-    try:
-        path.symlink_to(decision)
-    except FileExistsError:
-        return os.readlink(path)
-    return decision
-
-
-def decision_at(path):
-    try:
-        return os.readlink(path)
-    except FileNotFoundError:
-        return None
-
-
 def worker(attempt, workload):
     job = os.environ["SLURM_JOB_ID"]
     vm_name = imds("instance/compute?api-version=2021-02-01")["name"]
@@ -76,10 +60,6 @@ def worker(attempt, workload):
                   capture_output=True).stdout.strip()
     if not gpu:
         raise RuntimeError("nvidia-smi did not report a GPU")
-    if gate(attempt / "gate", "ready") != "ready":
-        print("GPU wait expired before workload could start", file=sys.stderr)
-        return 124
-
     with subprocess.Popen(["bash", str(workload)]) as process:
         marker = attempt / "preempt.json"
         while process.poll() is None:
@@ -127,33 +107,18 @@ def notify(address, subject, body):
     print(f"Notification queued by local MTA: {subject}")
 
 
-def monitor(job, attempt, wait_until):
-    cancel_sent_at = None
+def monitor(job):
     while True:
         state, exit_code = accounting(job)
         if state in TERMINAL:
             return state, exit_code
-        if cancel_sent_at is not None and time.monotonic() - cancel_sent_at > 180:
-            raise RuntimeError(f"job={job}: cancellation not confirmed; check squeue/sacct")
-        if (wait_until is not None and cancel_sent_at is None
-                and time.monotonic() >= wait_until
-                and gate(attempt / "gate", "expired") == "expired"):
-            result = subprocess.run(["scancel", job], env=slurm_env(), timeout=30, check=False)
-            if result.returncode:
-                print(f"scancel status={result.returncode} job={job}; "
-                      "checking accounting for a state change", file=sys.stderr)
-            cancel_sent_at = time.monotonic()
         time.sleep(5)
 
 
-def outcome(state, exit_code, decision, event_seen):
+def outcome(state, exit_code, event_seen):
     if state == "COMPLETED" and exit_code == "0:0":
         return "success"
-    if decision == "expired" and (
-        state == "CANCELLED" or (state, exit_code) == ("FAILED", "124:0")
-    ):
-        return "gpu-wait"
-    if state == "NODE_FAIL" and decision == "ready" and event_seen:
+    if state == "NODE_FAIL" and event_seen:
         return "eviction"
     return "other-failure"
 
@@ -164,16 +129,15 @@ def supervise(args):
         config.read_file(source)
     policy = config["spot"]
     retries = policy.getint("spot_retry")
-    wait = policy.getint("spot_wait_seconds")
-    cancel = policy["job_cancel_if_spotvm_not_acquired"].strip().lower()
-    if retries < 0 or wait <= 0 or cancel not in {"yes", "no"}:
-        raise ValueError("require spot_retry >= 0, spot_wait_seconds > 0 and yes/no")
-    if not re.fullmatch(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", args.email):
-        raise ValueError("use one plain email address")
+    if retries < 0:
+        raise ValueError("require spot_retry >= 0")
+    if args.email is not None:
+        if not re.fullmatch(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", args.email):
+            raise ValueError("use one plain email address")
+        if not os.access("/usr/sbin/sendmail", os.X_OK):
+            raise ValueError("--email requires a sendmail-compatible MTA on the login host")
     if os.environ.get("SLURM_JOB_ID"):
         raise ValueError("run the supervisor on a non-Spot login host, not inside a job")
-    if not os.access("/usr/sbin/sendmail", os.X_OK):
-        raise ValueError("configure a sendmail-compatible MTA on the login host first")
     if not args.workload.is_file():
         raise ValueError("workload must be a readable Bash script on the shared filesystem")
     workload = args.workload.resolve()
@@ -186,32 +150,31 @@ def supervise(args):
         attempt.mkdir()
         payload = shlex.join(["exec", "python3", str(script), "_worker",
                               str(attempt), str(workload)])
-        options = ["--hold"] if args.hold else []
         job = command(
             "sbatch", "--parsable", "--partition=gpuspot", "--nodes=1",
             "--ntasks=1", "--gres=gpu:1", "--no-requeue", "--time=00:20:00",
             f"--chdir={workload.parent}", f"--output={attempt}/slurm-%j.out",
-            *options, f"--wrap={payload}", env=slurm_env(), capture_output=True,
+            f"--wrap={payload}", env=slurm_env(), capture_output=True,
         ).stdout.strip()
         if not job.isascii() or not job.isdecimal():
             raise RuntimeError(f"unexpected sbatch response: {job!r}; do not resubmit blindly")
         print(f"job={job} retry={retry}/{retries}")
-        state, exit_code = monitor(job, attempt, time.monotonic() + wait if cancel == "yes" else None)
+        state, exit_code = monitor(job)
         marker = attempt / "preempt.json"
         event_seen = marker.is_file() and json.loads(marker.read_text(encoding="utf-8"))["job"] == job
-        result = outcome(state, exit_code, decision_at(attempt / "gate"), event_seen)
+        result = outcome(state, exit_code, event_seen)
         print(f"job={job} state={state} exit={exit_code} outcome={result}")
         if result == "success":
             return 0
-        if result == "gpu-wait":
-            notify(args.email, "[Slurm] GPU wait expired", f"Job {job}\nWait: {wait}s\nRun: {run}")
-            return 1
         if result != "eviction":
             print(f"Not retrying job={job}; verify Slurm and CycleCloud logs", file=sys.stderr)
             return 1
         if retry == retries:
-            notify(args.email, "[Slurm] Spot retries exhausted",
-                   f"Job {job}\nRetries used: {retry}\nRun: {run}")
+            print(f"outcome=retries-exhausted job={job} retries_used={retry} run={run}",
+                  file=sys.stderr)
+            if args.email is not None:
+                notify(args.email, "[Slurm] Spot retries exhausted",
+                       f"Job {job}\nRetries used: {retry}\nRun: {run}")
             return 1
 
 
@@ -221,8 +184,7 @@ def main():
     parser = argparse.ArgumentParser(description="Run one single-node GPU workload on gpuspot")
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--work-root", type=Path, required=True)
-    parser.add_argument("--email", required=True)
-    parser.add_argument("--hold", action="store_true", help="submit held jobs for the wait test")
+    parser.add_argument("--email", help="optional retry-exhaustion email; requires a configured MTA")
     parser.add_argument("workload", type=Path)
     return supervise(parser.parse_args())
 

@@ -6,15 +6,15 @@
 sbatch --partition=htcspot --requeue ./demo-workload.sh
 ```
 
-Slurm が実行中の VM の Eviction をノード障害として処理すると、ジョブは**同じ Job ID のまま**キューに戻ります。次のノードが確保されると、バッチスクリプトは**先頭から**実行されます。再実行回数を抑える場合は、管理者が Step 5 の監視を Scheduler に設定します。利用者によるジョブスクリプトの変更、Python、ジョブアカウンティング、追加の Azure リソースは不要です。投入が済めば SSH 端末を閉じても構いません。
+Slurm が実行中の VM の Eviction をノード障害として処理すると、ジョブは**同じ Job ID のまま**キューに戻ります。次のノードが確保されると、バッチスクリプトは**先頭から**実行されます。再実行回数を抑える場合は、管理者が Step 5 の監視を Scheduler に設定します。
 
-> **標準機能の範囲**：[`--requeue`](https://slurm.schedmd.com/sbatch.html#OPT_requeue) は Azure の Eviction 記録を照合しません。Spot Eviction 以外のノード障害や Slurm のプリエンプションでも、構成によっては再実行されます。[`MaxBatchRequeue`](https://slurm.schedmd.com/slurm.conf.html#OPT_MaxBatchRequeue) はクラスタ全体の設定で、`htcspot` の Eviction を「最大3回」に制限する設定ではないので注意が必要です。
+> **標準機能の範囲**：[`--requeue`](https://slurm.schedmd.com/sbatch.html#OPT_requeue) は Azure の Eviction 記録を照合していません。この場合、Spot Eviction 以外のノード障害や Slurm のプリエンプションでも、構成によっては再実行されます。[`MaxBatchRequeue`](https://slurm.schedmd.com/slurm.conf.html#OPT_MaxBatchRequeue) はクラスタ全体の設定で、`htcspot` の Eviction を「最大3回」に制限する設定ではない点、ご理解下さい。
 
 ## Step 1. 前提を確認する
 
-- **クラスタ管理者**：検証用クラスタを用意します。以下は [CycleCloud Slurm プロジェクト 4.x](https://learn.microsoft.com/azure/cyclecloud/slurm-4?view=cyclecloud-8) の構成例です。
+- **クラスタ管理者**：対象の Slurm クラスタを展開します。以下は [CycleCloud Slurm プロジェクト 4.x](https://learn.microsoft.com/azure/cyclecloud/slurm-4?view=cyclecloud-8) の構成例です。
 - **Azure 管理者**：`htc` が使う CPU VM の SKU を確認します。同じ SKU を対象リージョンで Spot として使えること、Spot の vCPU クォータに VM 1 台分以上の空きがあることを確認します。クォータに空きがあっても、実際の Spot 容量は保証されません。
-- **ジョブ投入者**：Scheduler またはログインノードに通常ユーザーで接続できること、作業ディレクトリが計算ノードからも同じパスで見えることを確認します。ログや成果物は VM のローカルディスクではなく、共有領域に保存します。
+- **ジョブ投入者**：Scheduler ノードに通常ユーザーで接続できること、作業ディレクトリが計算ノードからも同じパスで見えることを確認します。ログや成果物は VM のローカルディスクではなく、共有領域に保存します。
 
 ## Step 2. テンプレートから `htcspot` を作る
 
@@ -34,8 +34,9 @@ Slurm が実行中の VM の Eviction をノード障害として処理すると
        slurm.default_partition = false
    ```
 
-   `Extends = htc` で VM サイズ、イメージ、ノード数の上限を継承します。`Interruptible = true` は [`htcspot` を Spot にする設定](https://learn.microsoft.com/azure/cyclecloud/how-to/use-spot-instances?view=cyclecloud-8)です。通常 VM 用の `htc` を維持するなら、CycleCloud の編集画面で **HTC Spot** はオフのままにします。`MaxPrice = -1` は価格上限による Eviction を避けますが、容量都合の Eviction は防げません。
-3. 編集したテンプレートで**検証クラスタ**を作成します。`slurm-lab` はクラスタ名、`-c Slurm` はテンプレートの `[cluster ...]` 内の名前です。`-f` には**編集済みテンプレート全体**、`-p` には環境に合ったクラスタパラメーターの JSON を指定します。新規作成や削除後の再展開に `--force` は不要です。
+   `Extends = htc` で VM サイズ、イメージ、ノード数の上限を継承します。`Interruptible = true` は [`htcspot` を Spot にする設定](https://learn.microsoft.com/azure/cyclecloud/how-to/use-spot-instances?view=cyclecloud-8)です。通常 VM 用の `htc` を維持するなら、CycleCloud の編集画面で **HTC Spot** はオフのままにします。
+
+3. 編集したテンプレートで**Slurm クラスタ**を展開します。`slurm-lab` はクラスタ名、`-c Slurm` はテンプレートの `[cluster ...]` 内の名前です。`-f` には**編集済みテンプレート全体**、`-p` には環境に合ったクラスタパラメーターの JSON を指定します。新規作成や削除後の再展開に `--force` は不要です。
 
    ```bash
    cyclecloud import_cluster slurm-lab -c Slurm -f ./modified-slurm.txt \
@@ -43,9 +44,10 @@ Slurm が実行中の VM の Eviction をノード障害として処理すると
    cyclecloud start_cluster slurm-lab
    ```
 
-   既存クラスタの設定を再利用する場合は、削除や置き換えの**前に** `umask 077` を設定して `cyclecloud export_parameters slurm-lab > slurm-lab-parameters.json` を実行します。この JSON は公開リポジトリに入れません。停止済みの検証クラスタを同名で置き換える場合に限り、影響を確認したうえで `import_cluster` に `--force` を付けます。
+   既存クラスタの設定を再利用する場合は、削除や置き換えの**前に** `umask 077` を設定して `cyclecloud export_parameters slurm-lab > slurm-lab-parameters.json` を実行します。停止済みの検証クラスタを同名で置き換える場合に限り、影響を確認したうえで `import_cluster` に `--force` を付けます。
 
-   稼働中のクラスタへの反映は [CycleCloud の公式手順](https://learn.microsoft.com/azure/cyclecloud/slurm-4?view=cyclecloud-8#make-cluster-changes)を参照してください。`azslurm scale` は `slurmctld` を再起動するため、稼働中のジョブへの影響を確認します。自動生成される `azure.conf` は直接編集しません。テンプレートの変更だけでは、すでに構築済みの Scheduler に Cluster-Init は自動インストールされません。
+   稼働中のクラスタへの反映は [CycleCloud の公式手順](https://learn.microsoft.com/azure/cyclecloud/slurm-4?view=cyclecloud-8#make-cluster-changes)を参照してください。`azslurm scale` は `slurmctld` を再起動するため、稼働中のジョブへの影響を確認します。
+
 4. Scheduler で `htc` と `htcspot` が別々に表示されることを確認します。`idle~` は、VM がまだ起動していないノード枠です。
 
    ```bash
@@ -72,7 +74,8 @@ Slurm が実行中の VM の Eviction をノード障害として処理すると
    scontrol -o show job "$JOB_ID"
    ```
 
-   `Partition=htcspot`、`Requeue=1` を確認します。`PENDING` は実行待ち、`RUNNING` は実行中です。`--requeue` を明示しているので、この検証のためにクラスタ全体の [`JobRequeue`](https://slurm.schedmd.com/slurm.conf.html#OPT_JobRequeue) を変更する必要はありません。
+   `Partition=htcspot`、`Requeue=1` を確認します。`PENDING` は実行待ち、`RUNNING` は実行中を意味します。`--requeue` を明示しているので、この検証のためにクラスタ全体の [`JobRequeue`](https://slurm.schedmd.com/slurm.conf.html#OPT_JobRequeue) を変更する必要はありません。
+
 3. まずは Eviction を起こさず、`slurm-123.out` に `Workload completed` が出ることを確認します。検証ジョブは実行開始から約10分で終了します。ジョブアカウンティングが無効な場合、終了直後の状態は `scontrol` で確認できますが、終了レコードが消えた後は参照できません。
 
 ## Step 4. 管理者：模擬 Eviction で再実行を確認する

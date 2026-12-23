@@ -1,4 +1,4 @@
-# Azure CycleCloud の Slurm で HTC の Spot ジョブを再投入する
+# Azure CycleCloud の Slurm で Spot ジョブを再投入する
 
 Azure CycleCloud で起動した Ubuntu の Slurm クラスタに、通常 VM を使う `htc` とは別に、CPU ワークロード向けの Spot 専用パーテーション `htcspot` を作ります。実行中に Spot Eviction が起きたときは、設定した回数までジョブを再投入します。SMTP リレーなしで導入できます。
 

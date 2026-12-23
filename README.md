@@ -49,6 +49,8 @@ Slurm が実行中の VM の Eviction をノード障害として処理すると
    cyclecloud start_cluster slurm-lab
    ```
 
+   ![CycleCloud でクラスタが起動し、Scheduler が Ready になった状態](./cluster_running.jpg)
+
    既存クラスタの設定を再利用する場合は、削除や置き換えの**前に** `umask 077` を設定して `cyclecloud export_parameters slurm-lab > slurm-lab-parameters.json` を実行します。停止済みの検証クラスタを同名で置き換える場合に限り、影響を確認したうえで `import_cluster` に `--force` を付けます。
 
    稼働中のクラスタへの反映は [CycleCloud の公式手順](https://learn.microsoft.com/azure/cyclecloud/slurm-4?view=cyclecloud-8#make-cluster-changes)を参照してください。`azslurm scale` は `slurmctld` を再起動するため、稼働中のジョブへの影響を確認します。
@@ -61,6 +63,8 @@ Slurm が実行中の VM の Eviction をノード障害として処理すると
    ```
 
    `htcspot` が表示されない場合は、管理者が `azslurm partitions` で生成結果を確認します。`no capacity` が出る場合は、Spot vCPU クォータ、ノード配列の上限、対象 SKU の設定を確認します。
+
+   ![Scheduler で htc と htcspot のパーテーションを確認した結果](./cluster_queue_status.jpg)
 
 ## Step 3. 一般ユーザー：`sbatch` で投入する
 

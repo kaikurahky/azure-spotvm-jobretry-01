@@ -18,7 +18,7 @@ Slurm が実行中の VM の Eviction をノード障害として処理すると
 
 ## Step 2. テンプレートから `htcspot` を作る
 
-再実行回数の監視も使う場合は、**クラスタを起動する前に Step 5.1 と Step 5.2 の手順 1** を行い、下記のテンプレートに監視を組み込んでください。`htcspot` を作成済みの場合、手順 2 の追加は不要です。監視を追加しない場合は、手順 4 の確認から進めます。
+再実行回数の監視も使う場合は、**クラスタを起動する前に Step 5.1 と Step 5.2 の手順 1** を行い、テンプレートまたは CycleCloud の GUI で監視を割り当ててください。`htcspot` を作成済みの場合、手順 2 の追加は不要です。監視を追加しない場合は、手順 4 の確認から進めます。
 
 1. 管理端末で、現在のクラスタに使ったテンプレートの原本を用意し、コピーを `modified-slurm.txt` として編集します。
 2. 対象の `[cluster ...]` 内で、既存の `[[nodearray htc]]` と同じ階層に次を追加します。
@@ -41,6 +41,11 @@ Slurm が実行中の VM の Eviction をノード障害として処理すると
    ```bash
    cyclecloud import_cluster slurm-lab -c Slurm -f ./modified-slurm.txt \
      -p ./slurm-lab-parameters.json
+   ```
+
+   GUI で監視を割り当てる場合は、この時点で Step 5.2 の手順 1「方法 B」を行います。割り当てを保存してからクラスタを起動します。
+
+   ```bash
    cyclecloud start_cluster slurm-lab
    ```
 
@@ -120,17 +125,32 @@ Slurm が実行中の VM の Eviction をノード障害として処理すると
    (cd cluster-init/htcspot-requeue-limit && cyclecloud project upload my-locker)
    ```
 
-   アップロード先と Scheduler の Locker が異なる場合は、次の手順の `[[[cluster-init ...]]]` の直下に `SourceLocker = my-locker` を指定します。詳細は [CycleCloud のプロジェクトと Locker の説明](https://learn.microsoft.com/azure/cyclecloud/how-to/projects?view=cyclecloud-8#lockers)を参照してください。
+   アップロード先と Scheduler の Locker が異なる場合は、方法 A の `[[[cluster-init ...]]]` の直下に `SourceLocker = my-locker` を指定できます。方法 B の GUI 手順では、対象クラスタの Scheduler が使用する Locker にアップロードしておきます。詳細は [CycleCloud のプロジェクトと Locker の説明](https://learn.microsoft.com/azure/cyclecloud/how-to/projects?view=cyclecloud-8#lockers)を参照してください。
 
-### 5.2 管理端末：Scheduler のテンプレートに割り当てる
+### 5.2 管理端末：Scheduler に Cluster-Init を割り当てる
 
-1. Step 2 の `modified-slurm.txt` を開き、既存の `[[node scheduler]]` 節に次の Cluster-Init を1行追加します。標準の `cyclecloud/slurm:scheduler`（または既存のバージョン指定付きの定義）は**置き換えず**、監視用を隣に追加します。`htcspot` のノード配列には追加しません。
+1. クラスタの起動前に、次の**どちらか一方**で割り当てます。いずれも Scheduler が対象です。標準の `slurm:scheduler` は**置き換えず**、`HTC Cluster-Init` や `htcspot` のノード配列にも追加しません。
+
+   **方法 A：テンプレートで指定する**
+
+   Step 2 の `modified-slurm.txt` を開き、既存の `[[node scheduler]]` 節に、標準の定義とは別に次の1行を追加します。
 
    ```ini
        [[[cluster-init htcspot-requeue-limit:default:1.0.0]]]
    ```
 
-   末尾の `1.0.0` は、アップロードした [project.ini](./cluster-init/htcspot-requeue-limit/project.ini) の `version` です。Step 2 の手順 3 で、このテンプレートをインポートしてクラスタを起動します。起動時に [00-install.sh](./cluster-init/htcspot-requeue-limit/specs/default/cluster-init/scripts/00-install.sh) が、Scheduler へ設定ファイル、監視スクリプト、systemd ユニットを配置し、タイマーを有効化します。監視サービスは `slurmctld` が起動するまで処理を行いません。
+   末尾の `1.0.0` は、アップロードした [project.ini](./cluster-init/htcspot-requeue-limit/project.ini) の `version` です。Step 2 の手順 3 で、編集済みテンプレートをインポートしてクラスタを起動します。
+
+   **方法 B：CycleCloud の GUI で `+` から追加する**
+
+   1. CycleCloud の **Clusters** で対象クラスタを開き、起動前に **Edit** を選びます。クラスタの新規作成画面で設定する場合も同じ項目を使います。
+   2. **Advanced Settings** を開き、**Scheduler Cluster-Init** の横にある **`+`** をクリックして新しい行を追加します。
+   3. 追加した行で **Project** に `htcspot-requeue-limit`、**Spec** に `default`、**Version** に `1.0.0` を選びます。既存の `slurm:scheduler` の行が表示されていれば、その行は変更せずに残します。監視用プロジェクトが一覧に出ない場合は、Step 5.1 の Locker とアップロードしたバージョンを確認します。
+   4. **Save** で保存し、クラスタを起動します。監視用の1行を `modified-slurm.txt` に追加する必要はありません。
+
+   ![CycleCloud の Advanced Settings にある Scheduler Cluster-Init の画面例](./scheduler-cluster-init-full.png)
+
+   どちらの方法でも、起動時に [00-install.sh](./cluster-init/htcspot-requeue-limit/specs/default/cluster-init/scripts/00-install.sh) が Scheduler へ設定ファイル、監視スクリプト、systemd ユニットを配置し、タイマーを有効化します。監視サービスは `slurmctld` が起動するまで処理を行いません。
 2. CycleCloud で Scheduler の構築が完了したら、Scheduler に接続し、**手動でインストールや有効化をする前に**次のコマンドで自動配置を確認します。
 
    ```bash
@@ -141,8 +161,8 @@ Slurm が実行中の VM の Eviction をノード障害として処理すると
    sudo -A journalctl -u htcspot-requeue-limit.service -n 20 --no-pager
    ```
 
-   初期値のままなら `3`、タイマーの状態は `enabled`、`active` と表示されます。監視サービスは処理の合間には停止状態で正常です。設定ファイルがない場合やタイマーが見つからない場合は、テンプレートの割り当て、Locker のアップロード先、バージョン、Scheduler の `$JETPACK_HOME/logs/cluster-init/htcspot-requeue-limit/default` を確認します。
-3. 削除後の再展開にも、**同じ編集済みテンプレートとクラスタパラメーターを使用し、Locker にプロジェクトを残しておきます**。新しい Scheduler で手順 2 の確認を繰り返し、同じ上限とタイマー設定が復元されたことを確認します。標準テンプレートから作り直すだけでは、このカスタム設定は入りません。
+   初期値のままなら `3`、タイマーの状態は `enabled`、`active` と表示されます。監視サービスは処理の合間には停止状態で正常です。設定ファイルがない場合やタイマーが見つからない場合は、Scheduler の Cluster-Init の割り当て、Locker のアップロード先、バージョン、Scheduler の `$JETPACK_HOME/logs/cluster-init/htcspot-requeue-limit/default` を確認します。
+3. 削除後の再展開でも、Locker にプロジェクトを残しておきます。方法 A では、**同じ編集済みテンプレートとクラスタパラメーターを再利用**します。方法 B で追加した項目はテンプレートには書き込まれないため、削除前に GUI で保存済みのクラスタパラメーターを Step 2 の手順 3 に沿ってエクスポートし、再展開時に再利用します。保存済みパラメーターを使わない場合は、起動前に GUI で追加し直します。新しい Scheduler で手順 2 の確認を繰り返します。
 
 ### 5.3 上限の動作を検証する
 
@@ -157,7 +177,7 @@ Slurm が実行中の VM の Eviction をノード障害として処理すると
    同じ Job ID が再び `RUNNING` になってから次の操作を行います。上限が `3` なら、`Restarts=1` と `Restarts=2` では `Requeue=1` のままです。`Restarts=3` では次の監視実行を待ち、`Requeue=0` に変わることを確認します。サービスのログには `Disabled requeue for job ...` が出ます。
 3. **`Restarts=3`、`Requeue=0`、`RUNNING` を確認した後**、Step 4 の方法で、現在割り当てられている検証用 Spot VM に模擬 Eviction を行います。Slurm が障害を検知した後、同じ Job ID が `NODE_FAIL` で終了し、`Restarts=4` にならないことを確認します。アカウンティングなしの環境では、終了レコードが消える前に `scontrol` で確認してください。上限到達後の確認に `scontrol requeue` を使うと、管理者による手動操作の検証になり、自動 requeue が止まったことは確認できません。
 
-稼働中の Scheduler だけで上限を変更する場合は `/etc/htcspot-requeue-limit` を編集します。次回の監視で読み直すため、サービスの再起動は不要です。ただし、すでに `Requeue=0` にしたジョブは自動で `1` に戻りません。**次の再展開にも設定を引き継ぐ**場合は、プロジェクト内の `requeue-limit.conf` を変更し、`project.ini` のバージョンを上げて Locker にアップロードし直し、テンプレートの Cluster-Init バージョンも合わせます。稼働中の監視を停止するには `sudo -A systemctl disable --now htcspot-requeue-limit.timer` を実行します。次の再展開でも監視を外す場合は、テンプレートから監視用の行だけを削除します。
+稼働中の Scheduler だけで上限を変更する場合は `/etc/htcspot-requeue-limit` を編集します。次回の監視で読み直すため、サービスの再起動は不要です。ただし、すでに `Requeue=0` にしたジョブは自動で `1` に戻りません。**次の再展開にも設定を引き継ぐ**場合は、プロジェクト内の `requeue-limit.conf` を変更し、`project.ini` のバージョンを上げて Locker にアップロードし直し、テンプレートまたは GUI で監視用 Cluster-Init のバージョンも合わせます。稼働中の監視を停止するには `sudo -A systemctl disable --now htcspot-requeue-limit.timer` を実行します。次の再展開でも監視を外す場合は、テンプレートまたは GUI から監視用の行だけを削除します。
 
 ## 運用に入れる前に
 

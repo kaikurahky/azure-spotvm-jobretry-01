@@ -58,10 +58,6 @@ def worker(attempt, workload):
     if not isinstance(vm_name, str) or not vm_name:
         raise ValueError("IMDS returned no compute name")
     print(f"job={job} vm={vm_name}", flush=True)
-    gpu = command("nvidia-smi", "--query-gpu=index", "--format=csv,noheader",
-                  capture_output=True).stdout.strip()
-    if not gpu:
-        raise RuntimeError("nvidia-smi did not report a GPU")
     with subprocess.Popen(["bash", str(workload)]) as process:
         marker = attempt / "preempt.json"
         while process.poll() is None:
@@ -154,8 +150,8 @@ def supervise(args):
         payload = shlex.join(["exec", "python3", str(worker_script), "_worker",
                               str(attempt), str(workload)])
         job = command(
-            "sbatch", "--parsable", "--partition=gpuspot", "--nodes=1",
-            "--ntasks=1", "--gres=gpu:1", "--no-requeue", "--time=00:20:00",
+            "sbatch", "--parsable", "--partition=htcspot", "--nodes=1",
+            "--ntasks=1", "--no-requeue", "--time=00:20:00",
             f"--chdir={workload.parent}", f"--output={attempt}/slurm-%j.out",
             f"--wrap={payload}", env=slurm_env(), capture_output=True,
         ).stdout.strip()
@@ -184,7 +180,7 @@ def supervise(args):
 def main():
     if len(sys.argv) == 4 and sys.argv[1] == "_worker":
         return worker(Path(sys.argv[2]), Path(sys.argv[3]))
-    parser = argparse.ArgumentParser(description="Run one single-node GPU workload on gpuspot")
+    parser = argparse.ArgumentParser(description="Run one single-node CPU workload on htcspot")
     parser.add_argument("--work-root", type=Path, required=True)
     parser.add_argument("--email", help="optional retry-exhaustion email; requires a configured MTA")
     parser.add_argument("workload", type=Path)

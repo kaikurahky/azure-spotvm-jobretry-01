@@ -1,51 +1,47 @@
-# Azure CycleCloud の Slurm で A100 Spot ジョブを再投入する
+# Azure CycleCloud の Slurm で HTC の Spot ジョブを再投入する
 
-Azure CycleCloud で起動した Ubuntu の Slurm クラスタに、通常 VM を使う `gpu` とは別に、Spot VM 専用の `gpuspot` パーテーションを作ります。実行中に Spot Eviction が起きたときは、設定した回数までジョブを再投入します。SMTP リレーなしで導入できます。
+Azure CycleCloud で起動した Ubuntu の Slurm クラスタに、通常 VM を使う `htc` とは別に、CPU ワークロード向けの Spot 専用パーテーション `htcspot` を作ります。実行中に Spot Eviction が起きたときは、設定した回数までジョブを再投入します。SMTP リレーなしで導入できます。
 
-パーテーションは Slurm のジョブの投入先です。CycleCloud は、その投入先に対応する VM のグループ（ノード配列）を管理します。`gpuspot` はクラスタ起動時に構成されますが、GPU VM 自体は通常、ジョブからの要求に応じて起動します。
+パーテーションは Slurm のジョブの投入先です。CycleCloud は、その投入先に対応する VM のグループ（ノード配列）を管理します。`htcspot` はクラスタ起動時に構成されますが、VM 自体は通常、ジョブからの要求に応じて起動します。
 
 ## ここで実装する動作
 
 | 状況 | 動作 |
 |---|---|
-| VM 上で GPU を確認し、ジョブが正常終了した | 終了。再投入もメール送信もしない |
-| 実行を開始した試行に Azure の `Preempt` 記録があり、Slurm が `NODE_FAIL` を記録した | 残り回数があれば、同じスクリプトを `gpuspot` に再投入。新しい Slurm Job ID が付く |
+| ジョブが正常終了した | 終了。再投入もメール送信もしない |
+| 実行を開始した試行に Azure の `Preempt` 記録があり、Slurm が `NODE_FAIL` を記録した | 残り回数があれば、同じスクリプトを `htcspot` に再投入。新しい Slurm Job ID が付く |
 | 初回と再投入 3 回がすべて上記の条件で中断した | 4 回目の中断で終了し、上限到達を実行ログに記録。5 回目は投入しない |
 | アプリのエラー、手動キャンセル、あるいは Azure の証跡がないノード障害 | Eviction とみなさず、再投入しない |
 
-このサンプルは **単一クラスタ、単一ノード、GPU 1 枚、ジョブ配列なし**が対象です。ユーザーが自分のジョブを投入、監視する仕組みで、通常の `sbatch` や既存の `gpu` には影響しません。Slurm 自体の requeue（同じ Job ID で再開）は使いません。`spot_retry = 3` の `3` は初回を含まない再投入回数です。
+このサンプルは **単一クラスタ、単一ノード、CPU ワークロード、ジョブ配列なし**が対象です。ユーザーが自分のジョブを投入、監視する仕組みで、通常の `sbatch` や既存の `htc` には影響しません。Slurm 自体の requeue（同じ Job ID で再開）は使いません。`spot_retry = 3` の `3` は初回を含まない再投入回数です。
 
 ## Step 1. 前提を確認する
 
 - **CycleCloud 管理者**：検証用クラスタ、または既存環境と分離した複製を用意します。以下のテンプレート操作は [CycleCloud Slurm プロジェクト 4.x](https://learn.microsoft.com/azure/cyclecloud/slurm-4?view=cyclecloud-8) 向けです。CycleCloud 本体、Slurm プロジェクト、Slurm 本体のバージョンは別々なので記録してください。Slurm 本体は `sinfo --version` で確認できます。
-- **Azure 管理者**：対象サブスクリプションとリージョンで `Standard_NC24ads_A100_v4` を利用できるか、Spot の vCPU クォータが VM 1 台分（24 vCPU）以上か確認します。SKU が表示され、クォータに空きがあっても、実際の Spot 容量は保証されません。
+- **Azure 管理者**：`htc` で使っている CPU VM の SKU を確認し、対象リージョンでその SKU の Spot VM を利用できるか、Spot の vCPU クォータに VM 1 台分以上の空きがあるかを確認します。クォータに空きがあっても、実際の Spot 容量は保証されません。
 - **Slurm 管理者**：ジョブアカウンティングや会計 DB は不要です。`AccountingStorageType = (null)` のまま使えます。代わりに、Slurm コントローラーが終了ジョブの情報を保持している間に、一般ユーザーが `scontrol` で自分のジョブの終了状態を読めることが前提です。
 - **ジョブ投入者**：Spot ではないノードから投入します。この記事では Scheduler ノードに SSH して投入します。Scheduler と計算ノードの両方に `python3`（3.8 以降）と Bash があり、共有ホームなどが**同じ絶対パス**で見えることを確認します。Eviction の証跡は両方のノードから見える共有ファイルシステムに保存します。VM の `/tmp` やローカルディスクは使いません。
 
-この記事で使う正式な SKU 名は [`Standard_NC24ads_A100_v4`](https://learn.microsoft.com/azure/virtual-machines/sizes/gpu-accelerated/nca100v4-series) です。A100 80 GB を 1 枚搭載します。`NC24_A100_v4` はテンプレートに指定しないでください。
-
-## Step 2. テンプレートから `gpuspot` を作る
+## Step 2. テンプレートから `htcspot` を作る
 
 1. CycleCloud CLI を構成済みの管理端末で、**稼働中の環境と同じ Slurm プロジェクトのリリース**からテンプレートを用意します。既存のクラスタがカスタムテンプレートを使っているなら、その原本を使います。元のテンプレートとパラメーターをバックアップし、リポジトリにはパラメーターのエクスポートを含めません。
-2. 対象の `[cluster ...]` 内で、既存 `[[nodearray gpu]]` と同じ階層に以下を追記します。既に `gpuspot` があるなら定義を追加せず、既存のブロックと照合してください。
+2. 対象の `[cluster ...]` 内で、既存 `[[nodearray htc]]` と同じ階層に以下を追記します。CycleCloud の編集画面で、通常 VM 用の **HTC Spot** はオフにしたままにします。`htcspot` の設定には影響しません。
 
    ```ini
-   ## Added GPU SPOT partition on 2026/12/21
-   [[nodearray gpuspot]]
-   Extends = gpu
+   [[nodearray htcspot]]
+   Extends = htc
    Interruptible = true
    MaxPrice = -1
-   #MachineType = Standard_NC24ads_A100_v4
-   #MaxCoreCount = 24
 
        [[[configuration]]]
-       slurm.partition = gpuspot
+       slurm.partition = htcspot
+       slurm.default_partition = false
    ```
 
-   `Extends = gpu` により、VM サイズ（`MachineType`）、スケール上限（`MaxCoreCount`）、イメージなどを既存の `gpu` から引き継ぎます。この例では、`gpu` が `Standard_NC24ads_A100_v4` を使う設定になっていることが前提です。`gpuspot` を最大 1 台に制限する設定は追加していないため、継承元の上限も確認してください。`Interruptible = true` は [`gpuspot` で Spot を使う設定](https://learn.microsoft.com/azure/cyclecloud/how-to/use-spot-instances?view=cyclecloud-8)で、既存の `gpu` の設定は変えません。`slurm.partition = gpuspot` は Slurm 側のパーテーション名です。`MaxPrice = -1` は価格上限による Eviction を避ける設定で、無料になるわけでも、容量都合の Eviction を防げるわけでもありません。
+   `Extends = htc` により、VM サイズ、ノード数の上限（Slurm プロジェクト 4.0.12 の標準テンプレートでは `MaxCount`）、イメージなどを既存の `htc` から引き継ぎます。`Interruptible = true` は [`htcspot` で Spot を使う設定](https://learn.microsoft.com/azure/cyclecloud/how-to/use-spot-instances?view=cyclecloud-8)です。`slurm.default_partition = false` により、`htcspot` は既定の投入先になりません。`MaxPrice = -1` は価格上限による Eviction を避ける設定で、容量都合の Eviction は防げません。
 3. 停止済みの**検証対象**のクラスタに反映します。例の `slurm-lab` は実際の検証クラスタ名、`slurm` はテンプレート内の `[cluster ...]` の名称に置き換えます。`--force` は既存定義を更新するので、本番では変更管理に従ってください。
 
-   `-f` に渡す `modified-slurm.txt` は、既存クラスタのテンプレート原本をコピーし、手順 2 の `[[nodearray gpuspot]]` を追記した**テンプレートファイル**です。追記したブロックだけのファイルではありません。ファイル名は例なので、編集済みのファイルが `slurm.txt` なら `-f ./slurm.txt` に置き換えます。一方、`-p` には `cyclecloud export_parameters` で出力した JSON を渡し、既存クラスタのパラメーター値を引き継ぎます。
+   `-f` に渡す `modified-slurm.txt` は、既存クラスタのテンプレート原本をコピーし、手順 2 の `[[nodearray htcspot]]` を追記した**テンプレート全体**です。ファイル名は例なので、編集済みのファイルが `slurm.txt` なら `-f ./slurm.txt` に置き換えます。一方、`-p` には `cyclecloud export_parameters` で出力した JSON を渡し、既存クラスタのパラメーター値を引き継ぎます。
 
    ```bash
    umask 077
@@ -56,15 +52,15 @@ Azure CycleCloud で起動した Ubuntu の Slurm クラスタに、通常 VM �
    ```
 
    起動済みクラスタへの適用は公式の[クラスタ変更手順](https://learn.microsoft.com/azure/cyclecloud/slurm-4?view=cyclecloud-8#make-cluster-changes)を参照してください。スケジューラで実行する `azslurm scale` には `slurmctld` の再起動が含まれます。自動生成される `azure.conf` を直接編集しても、次の生成で失われます。
-4. ログインノードに SSH 接続し、`gpu` と `gpuspot` が別に存在することを確認します。
+4. Scheduler に SSH 接続し、`htc` と `htcspot` が別に存在することを確認します。
 
    ```bash
    sinfo -o '%P %a %D %t %G'
-   scontrol show partition gpu
-   scontrol show partition gpuspot
+   scontrol show partition htc
+   scontrol show partition htcspot
    ```
 
-   `gpuspot` のノードが未起動でも異常ではありません。VM の優先度が本当に `Spot` かどうかは Step 4 で CycleCloud と Azure の両方を確認します。
+   `htcspot` のノードが未起動でも異常ではありません。VM の優先度が本当に `Spot` かどうかは Step 4 で確認します。
 
 ## Step 3. ジョブ監視を準備する
 
@@ -74,7 +70,7 @@ Azure CycleCloud で起動した Ubuntu の Slurm クラスタに、通常 VM �
 |---|---|---|
 | [spot-retry.py](./spot-retry.py) | Scheduler の `/usr/local/lib/spot-retry/` | 管理者が配布する投入、監視コマンド |
 | [spot-retry.ini](./spot-retry.ini) | Scheduler の `/etc/slurm-spot-retry/` | Cluster-Init が管理者の設定を配置するファイル |
-| [demo-workload.sh](./demo-workload.sh) | ユーザーの共有ホーム | GPU 上で実行する検証ジョブ。実運用では自分の Bash スクリプトに置き換える |
+| [demo-workload.sh](./demo-workload.sh) | ユーザーの共有ホーム | 計算ノードで実行する検証ジョブ。実運用では自分の Bash スクリプトに置き換える |
 
 ### 3-1. 管理者：Scheduler の Cluster-Init で自動配置する
 
@@ -94,7 +90,7 @@ $HOME/
         └── scripts/                       # 10-install-spot-retry.sh
 ```
 
-`spot-retry.py` や初期化スクリプトを、既存の `cyclecloud-slurm/specs/` に入れる必要はありません。Step 2 で `gpuspot` を追加済みなら、以下の画面操作で Scheduler に初期化手順を追加するため、テンプレートを再編集する必要もありません。
+`spot-retry.py` や初期化スクリプトを、既存の `cyclecloud-slurm/specs/` に入れる必要はありません。Step 2 で `htcspot` を追加済みなら、以下の画面操作で Scheduler に初期化手順を追加でき、テンプレートの再編集は不要です。
 
 1. **管理端末で Cluster-Init プロジェクトを作り、サンプルを配置する。** ここでいう管理端末は CycleCloud CLI を実行するマシンです。SSH で管理サーバーに接続している場合、記事を開いている PC のファイルは、管理サーバーからは見えません。また、`cyclecloud project init` はプロジェクトのひな型を作るだけで、この記事のサンプルは取得しません。
 
@@ -173,7 +169,7 @@ $HOME/
 
    **後から回数を変える場合**は、プロジェクト内の原本を更新し、アップロードします。すでに稼働中の Scheduler にすぐ適用したい場合は、管理者が同じ設定を `/etc/slurm-spot-retry/spot-retry.ini` にも反映します。Cluster-Init は既存ノードで毎回再実行されるわけではなく、監視スクリプトも設定を起動時に1回だけ読むため、変更後の値が使われるのは**次に起動した監視**からです。
 
-   **以前の `sacct` を使う版を配置済みの場合**は、Cluster-Init プロジェクトの `files/spot-retry.py` をこの記事の最新版に差し替え、新しい版をアップロードして割り当て直します。稼働中の Scheduler ですぐ使う場合は、管理者が `/usr/local/lib/spot-retry/spot-retry.py` も更新します。今の回数を変えないのであれば、`spot-retry.ini` の上書きは不要です。
+   **以前の版を配置済みの場合**は、Cluster-Init プロジェクトの `files/spot-retry.py` を `htcspot` 用の最新版に差し替え、新しい版をアップロードして割り当て直します。稼働中の Scheduler ですぐ使う場合は、管理者が `/usr/local/lib/spot-retry/spot-retry.py` も更新します。利用者の共有ホームに置いた検証用ジョブも最新版に差し替えてください。再投入回数を変えないなら、`spot-retry.ini` の上書きは不要です。
 
 ### 3-2. 一般ユーザー：共有ホームに実行するジョブを置く
 
@@ -196,8 +192,8 @@ test -r /etc/slurm-spot-retry/spot-retry.ini \
 
 ### 再投入の仕組み
 
-1. Scheduler 上の監視プロセスが `--partition=gpuspot --gres=gpu:1 --no-requeue` 付きで投入します。[`scontrol -o show job`](https://slurm.schedmd.com/scontrol.html) で約 5 秒ごとに `JobState` と `ExitCode` を確認し、終了が確認できるまで次の試行は投入しません。管理者設定や別の自動化で requeue していないことは、`Requeue=0` と複数試行の Job ID で確認します。
-2. 計算ノード側は GPU を確認してから処理を開始します。実行中は Azure の [Scheduled Events](https://learn.microsoft.com/azure/virtual-machines/linux/scheduled-events) を約 2 秒間隔で読みます。同じグループの別 VM 向けのイベントも届くため、`Resources` に自 VM の IMDS `compute.name` が含まれる `Preempt` だけを記録します。`preempt.json` は試行ごとの共有ディレクトリに保存します。CycleCloud 自身もイベントを読むため、このサンプルは **GET のみ**で、イベントを承認しません。
+1. Scheduler 上の監視プロセスが `--partition=htcspot --no-requeue` 付きで投入します。[`scontrol -o show job`](https://slurm.schedmd.com/scontrol.html) で約 5 秒ごとに `JobState` と `ExitCode` を確認し、終了が確認できるまで次の試行は投入しません。管理者設定や別の自動化で requeue していないことは、`Requeue=0` と複数試行の Job ID で確認します。
+2. 計算ノードではワークロードを実行しながら、Azure の [Scheduled Events](https://learn.microsoft.com/azure/virtual-machines/linux/scheduled-events) を約 2 秒間隔で読みます。同じグループの別 VM 向けのイベントも届くため、`Resources` に自 VM の IMDS `compute.name` が含まれる `Preempt` だけを記録します。`preempt.json` は試行ごとの共有ディレクトリに保存します。CycleCloud 自身もイベントを読むため、このサンプルは **GET のみ**で、イベントを承認しません。
 3. 監視側は同じ Job ID の `preempt.json` と Slurm の `NODE_FAIL` の両方がある場合だけ再投入します。Slurm の `PREEMPTED` は Azure の `Preempt` とは別で、Slurm のスケジューリングポリシーでも起こり得ます。正常終了は、直前に `Preempt` が記録されていても成功です。Spot 容量が取れず `PENDING` が続く場合、このサンプルは待機を継続します。不要になった場合は投入者が該当の Job ID をキャンセルします。
 
 **終了状態を確認できる期間に注意してください。** `scontrol` が読むのは永続的な履歴ではなく、コントローラーが保持しているジョブ情報です。[`MinJobAge`](https://slurm.schedmd.com/slurm.conf.html#OPT_MinJobAge) は、終了したジョブの情報が削除対象になるまでの最短時間で、Slurm の既定値は 300 秒です。実際の設定は次のコマンドで確認できます。
@@ -228,8 +224,8 @@ python3 -I -u /usr/local/lib/spot-retry/spot-retry.py \
    squeue -j "$JOB_ID" -o '%.18i %.12P %.14T %R'
    scontrol -o show job "$JOB_ID"
    ```
-2. `Partition=gpuspot`、`Requeue=0`、割り当て先のノード名を確認します。CycleCloud のノード一覧から対応する Azure リソースを見つけ、Azure 側で VM サイズが `Standard_NC24ads_A100_v4`、優先度が `Spot` であることを確認します。名前が似ているだけの別 VM を選ばないでください。
-3. `runs/spot-…/attempt-0/slurm-<Job ID>.out` に A100 と `Ready for the eviction test` が出力されます。約 10 分後、終了直後の `scontrol` で `JobState=COMPLETED` と `ExitCode=0:0`、監視ログで `outcome=success` を確認します。終了状態がすでに消えている場合は、監視ログの `state=COMPLETED exit=0:0` を確認します。`attempt-1` は作られず、通知はありません。
+2. `Partition=htcspot`、`Requeue=0`、割り当て先のノード名を確認します。CycleCloud のノード一覧から対応する Azure リソースを見つけ、Azure 側で VM サイズが `htc` から継承した SKU、優先度が `Spot` であることを確認します。名前が似ているだけの別 VM を選ばないでください。
+3. `runs/spot-…/attempt-0/slurm-<Job ID>.out` にジョブ ID、ノード名、`Ready for the eviction test` が出力されます。約 10 分後、終了直後の `scontrol` で `JobState=COMPLETED` と `ExitCode=0:0`、監視ログで `outcome=success` を確認します。終了状態がすでに消えている場合は、監視ログの `state=COMPLETED exit=0:0` を確認します。`attempt-1` は作られず、通知はありません。
 
 ## Step 5. Azure の Eviction を模擬する
 
@@ -259,5 +255,5 @@ GitHub にあるサンプルのロジックだけを、Azure や Slurm がない
 ## 運用に入れる前に
 
 - 再投入はバッチの**先頭から**実行します。長時間の処理は共有ストレージにチェックポイントを保存し、次の試行で読み込ませます。途中まで書いた成果物の上書きや外部サービスへの二重書き込みを避ける設計が必要です。
-- 監視を中断しても投入済みジョブは残り得ます。`squeue -u "$USER" -p gpuspot` と実行ディレクトリを確認してから、必要な Job ID だけをキャンセルします。サンプルは監視プロセスの異常終了から自動復元しません。安易に自動起動すると二重投入になり得るため、常時運用にはジョブ管理状態と通知を永続化する仕組みを用意してください。
-- 検証後は保留中、実行中のジョブを確認し、専用の検証クラスタは不要になった時点で停止または廃止します。GPU VM のほか、スケジューラや共有ストレージも課金対象になり得ます。検証ログを公開するときは、メールアドレス、サブスクリプション ID、リソース名、内部ホスト名を除いてください。
+- 監視を中断しても投入済みジョブは残り得ます。`squeue -u "$USER" -p htcspot` と実行ディレクトリを確認してから、必要な Job ID だけをキャンセルします。サンプルは監視プロセスの異常終了から自動復元しません。安易に自動起動すると二重投入になり得るため、常時運用にはジョブ管理状態と通知を永続化する仕組みを用意してください。
+- 検証後は保留中、実行中のジョブを確認し、専用の検証クラスタは不要になった時点で停止または廃止します。計算 VM のほか、スケジューラや共有ストレージも課金対象になり得ます。検証ログを公開するときは、メールアドレス、サブスクリプション ID、リソース名、内部ホスト名を除いてください。

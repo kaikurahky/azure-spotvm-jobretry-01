@@ -95,6 +95,8 @@ class SpotRetryTest(unittest.TestCase):
                 self.assertEqual(len(list(args.work_root.glob("spot-*/attempt-*"))), expected_count)
                 run, = args.work_root.glob("spot-*")
                 for call in sbatch.call_args_list:
+                    self.assertIn("--partition=htcspot", call.args)
+                    self.assertFalse(any(arg.startswith("--gres") for arg in call.args))
                     wrapped, = (arg for arg in call.args if arg.startswith("--wrap="))
                     worker = Path(shlex.split(wrapped.split("=", 1)[1])[2])
                     self.assertEqual(worker.parent, run)

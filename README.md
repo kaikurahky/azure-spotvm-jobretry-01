@@ -1,4 +1,4 @@
-# Azure CycleCloud の Slurm で Spot ジョブを標準機能で再実行する
+# Azure CycleCloud の Slurm で Spot ジョブを再実行する
 
 通常の CPU VM を使う `htc` とは別に、Spot VM 専用の `htcspot` パーテーションを作ります。利用者は、いつもの `sbatch` に投入先と `--requeue` を指定するだけです。
 

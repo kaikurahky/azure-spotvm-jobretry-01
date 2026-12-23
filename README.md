@@ -194,6 +194,8 @@ test -r /etc/slurm-spot-retry/spot-retry.ini \
 
 ### 再投入の仕組み
 
+Slurm にジョブを登録するコマンドは、通常どおり **`sbatch`** です。`python3` は Slurm の代わりではなく、このサンプルの監視スクリプトを起動するために使います。監視スクリプトが `sbatch` を呼び出して初回の投入を行い、終了状態を監視し、条件を満たしたときだけ再び `sbatch` を呼び出します。
+
 1. Scheduler 上の監視プロセスが `--partition=htcspot --no-requeue` 付きで投入します。[`scontrol -o show job`](https://slurm.schedmd.com/scontrol.html) で約 5 秒ごとに `JobState` と `ExitCode` を確認し、終了が確認できるまで次の試行は投入しません。管理者設定や別の自動化で requeue していないことは、`Requeue=0` と複数試行の Job ID で確認します。
 2. 計算ノードではワークロードを実行しながら、Azure の [Scheduled Events](https://learn.microsoft.com/azure/virtual-machines/linux/scheduled-events) を約 2 秒間隔で読みます。同じグループの別 VM 向けのイベントも届くため、`Resources` に自 VM の IMDS `compute.name` が含まれる `Preempt` だけを記録します。`preempt.json` は試行ごとの共有ディレクトリに保存します。CycleCloud 自身もイベントを読むため、このサンプルは **GET のみ**で、イベントを承認しません。
 3. 監視側は同じ Job ID の `preempt.json` と Slurm の `NODE_FAIL` の両方がある場合だけ再投入します。Slurm の `PREEMPTED` は Azure の `Preempt` とは別で、Slurm のスケジューリングポリシーでも起こり得ます。正常終了は、直前に `Preempt` が記録されていても成功です。Spot 容量が取れず `PENDING` が続く場合、このサンプルは待機を継続します。不要になった場合は投入者が該当の Job ID をキャンセルします。
@@ -208,9 +210,13 @@ scontrol show config | grep -Ei 'AccountingStorageType|MinJobAge'
 
 **Azure 側の制約**：`Preempt` はベストエフォートです。通知が届かない、VM 停止までに共有ストレージへ書けない、Slurm が `NODE_FAIL` 以外を記録する、といった場合は自動再投入しません。CycleCloud のイベントログ、`preempt.json`、監視ログを突き合わせてください。Eviction の見逃しを許容できないなら、VM の外で [CycleCloud の Event Grid イベント](https://learn.microsoft.com/azure/cyclecloud/how-to/event-grid)を永続化し、VM と Slurm ジョブの割り当てを照合する仕組みを別途設計します。
 
-## Step 4. まず Eviction なしで動かす
+## Step 4. 一般ユーザー：ジョブを投入して結果を見る
 
-検証クラスタの Scheduler で、**一般ユーザーのまま、`sudo` を付けずに**実行します。`--work-root` は実行ログと Eviction の証跡を保存する共有ディレクトリ、最後の引数は実行したい Bash スクリプトです。SSH の切断で監視を止めないよう、必要なら `tmux new -s spot-test` で作ったセッション内で実行してください。`tmux` は Scheduler の再起動には耐えません。
+まずは Eviction を起こさずに、検証ジョブが最後まで動くことを確認します。管理者が Step 3-1 の準備を終えていれば、ユーザーが用意するのは Step 3-2 で共有ホームに置いた [demo-workload.sh](./demo-workload.sh) だけです。
+
+### 4-1. 端末 A：ジョブを投入する
+
+`azureuser` などの一般ユーザーで Scheduler に SSH 接続し、以下を `sudo` なしで実行します。**自動再投入を使う場合、手動で `sbatch` は実行しません。** 下のコマンドが最初のジョブを投入し、そのまま監視します。
 
 ```bash
 cd "$HOME/spot-jobs"
@@ -219,15 +225,27 @@ python3 -I -u /usr/local/lib/spot-retry/spot-retry.py \
   --work-root "$PWD/runs" ./demo-workload.sh
 ```
 
-1. 画面に出る `job=` の値を控え、別セッションで `JOB_ID` に設定します。`squeue` は実行中や待ち中の確認に使い、終了状態は終了直後の `scontrol` または監視プロセスが出力したログで確認します。
+`job=123 retry=0/3` と表示されたら、Job ID は `123` です。`0/3` は「初回の投入で、再投入はまだ0回」という意味です。`Run directory:` の行には、ジョブログが置かれるディレクトリが表示されます。**端末 A はジョブが終わるまで閉じず、`Ctrl+C` も押さないでください。** SSH 切断に備えるなら、投入前に `tmux new -s spot-test` でセッションを作り、その中で実行します。
 
-   ```bash
-   JOB_ID=123  # 実際の Job ID に置き換える
-   squeue -j "$JOB_ID" -o '%.18i %.12P %.14T %R'
-   scontrol -o show job "$JOB_ID"
-   ```
-2. `Partition=htcspot`、`Requeue=0`、割り当て先のノード名を確認します。CycleCloud のノード一覧から対応する Azure リソースを見つけ、Azure 側で VM サイズが `htc` から継承した SKU、優先度が `Spot` であることを確認します。名前が似ているだけの別 VM を選ばないでください。
-3. `runs/spot-…/attempt-0/slurm-<Job ID>.out` にジョブ ID、ノード名、`Ready for the eviction test` が出力されます。約 10 分後、終了直後の `scontrol` で `JobState=COMPLETED` と `ExitCode=0:0`、監視ログで `outcome=success` を確認します。終了状態がすでに消えている場合は、監視ログの `state=COMPLETED exit=0:0` を確認します。`attempt-1` は作られず、通知はありません。
+### 4-2. 端末 B：ジョブの状態を確認する
+
+端末 A を開いたまま、別の端末から Scheduler に SSH 接続します。`123` を端末 A に表示された Job ID に置き換えます。
+
+```bash
+JOB_ID=123
+squeue -j "$JOB_ID" -o '%.18i %.12P %.14T %R'
+scontrol -o show job "$JOB_ID"
+```
+
+`PENDING` ならまだ実行待ち、`RUNNING` なら実行中です。`scontrol` で `Partition=htcspot`、`Requeue=0`、割り当て先のノード名を確認します。検証時はそのノードを CycleCloud のノード一覧で照合し、Azure 側で VM サイズが `htc` から継承した SKU、優先度が `Spot` であることも確認します。
+
+### 4-3. 結果とログを見る
+
+端末 A の `Run directory:` に表示されたディレクトリの下に、`attempt-0/slurm-123.out` が作られます。検証ジョブは実行開始時に `Ready for the eviction test` を出力し、そこから約10分で終了します。端末 A に `state=COMPLETED exit=0:0 outcome=success` と出れば成功です。
+
+Eviction が起きて再投入の条件を満たすと、**操作しなくても**端末 A に `job=124 retry=1/3` のように**新しい Job ID** が表示されます。状態確認には新しい ID を使い、2回目のジョブログは `attempt-1/` を見ます。再投入の検証は Step 5 で行います。
+
+自分のジョブを実行するときは、共有ディレクトリに Bash スクリプトを置き、投入コマンドの最後の `./demo-workload.sh` をそのファイル名に置き換えます。このサンプルはそのファイルを Bash で実行するため、中に書いた `#SBATCH` 行は投入設定としては使われません。従来どおり手動で `sbatch` を使うこともできますが、その場合はこのサンプルの自動再投入は付きません。
 
 ## Step 5. Azure の Eviction を模擬する
 

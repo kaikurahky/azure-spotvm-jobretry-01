@@ -35,6 +35,8 @@ Azure CycleCloud で起動した Ubuntu の Slurm クラスタに、通常 VM �
    Extends = gpu
    Interruptible = true
    MaxPrice = -1
+   #MachineType = Standard_NC24ads_A100_v4
+   #MaxCoreCount = 24
 
        [[[configuration]]]
        slurm.partition = gpuspot

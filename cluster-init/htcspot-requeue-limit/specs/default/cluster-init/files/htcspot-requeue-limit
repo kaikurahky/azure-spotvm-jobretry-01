@@ -1,0 +1,40 @@
+#!/bin/bash
+set -eu
+
+config=/etc/htcspot-requeue-limit
+if ! limit=$(cat -- "$config"); then
+  printf 'Cannot read %s\n' "$config" >&2
+  exit 1
+fi
+if [[ ! $limit =~ ^[1-9][0-9]{0,4}$ ]]; then
+  printf '%s must contain an integer from 1 to 99999\n' "$config" >&2
+  exit 1
+fi
+
+if ! jobs=$(squeue --local --noheader --partition=htcspot \
+  --states=PENDING,CONFIGURING,RUNNING,SUSPENDED \
+  --Format='JobArrayID:32,Partition:32,BatchFlag:12,Requeue:12,RestartCnt:16'); then
+  printf 'Failed to query the htcspot queue\n' >&2
+  exit 1
+fi
+
+status=0
+while read -r job_id partition batch requeue restarts; do
+  [[ -n $job_id && $partition == htcspot ]] || continue
+  [[ $job_id =~ ^[0-9]+$ ]] || continue
+  if [[ ! $batch =~ ^[0-9]+$ || ! $requeue =~ ^[01]$ || ! $restarts =~ ^[0-9]+$ ]]; then
+    printf 'Unexpected squeue output for job %s\n' "$job_id" >&2
+    status=1
+    continue
+  fi
+  if (( batch > 0 && requeue == 1 && restarts >= limit )); then
+    if scontrol update "JobId=$job_id" Requeue=0; then
+      printf 'Disabled requeue for job %s: Restarts=%s, limit=%s\n' \
+        "$job_id" "$restarts" "$limit"
+    else
+      printf 'Failed to disable requeue for job %s\n' "$job_id" >&2
+      status=1
+    fi
+  fi
+done <<< "$jobs"
+exit "$status"

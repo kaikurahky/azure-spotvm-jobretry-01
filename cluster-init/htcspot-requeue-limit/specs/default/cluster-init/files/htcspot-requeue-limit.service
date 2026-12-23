@@ -1,0 +1,10 @@
+[Unit]
+Description=Disable automatic requeue at the htcspot restart limit
+After=slurmctld.service
+
+[Service]
+Type=oneshot
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecCondition=/usr/bin/systemctl --quiet is-active slurmctld.service
+ExecStart=/bin/bash /usr/local/sbin/htcspot-requeue-limit
+TimeoutStartSec=30s

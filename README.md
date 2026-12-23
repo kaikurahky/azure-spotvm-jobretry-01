@@ -8,7 +8,7 @@ sbatch --partition=htcspot --requeue ./demo-workload.sh
 
 Slurm が実行中の VM の Eviction をノード障害として処理すると、ジョブは**同じ Job ID のまま**キューに戻ります。次のノードが確保されると、バッチスクリプトは**先頭から**実行されます。再実行回数を抑える場合は、管理者が Step 5 の監視を Scheduler に設定します。利用者によるジョブスクリプトの変更、Python、ジョブアカウンティング、追加の Azure リソースは不要です。投入が済めば SSH 端末を閉じても構いません。
 
-> **標準機能の範囲**：[`--requeue`](https://slurm.schedmd.com/sbatch.html#OPT_requeue) は Azure の Eviction 記録を照合しません。Spot Eviction 以外のノード障害や Slurm のプリエンプションでも、構成によっては再実行されます。`spot-retry.ini` は読みません。[`MaxBatchRequeue`](https://slurm.schedmd.com/slurm.conf.html#OPT_MaxBatchRequeue) はクラスタ全体の設定で、`htcspot` の Eviction を「最大3回」に制限する設定ではありません。
+> **標準機能の範囲**：[`--requeue`](https://slurm.schedmd.com/sbatch.html#OPT_requeue) は Azure の Eviction 記録を照合しません。Spot Eviction 以外のノード障害や Slurm のプリエンプションでも、構成によっては再実行されます。[`MaxBatchRequeue`](https://slurm.schedmd.com/slurm.conf.html#OPT_MaxBatchRequeue) はクラスタ全体の設定で、`htcspot` の Eviction を「最大3回」に制限する設定ではないので注意が必要です。
 
 ## Step 1. 前提を確認する
 
@@ -18,7 +18,7 @@ Slurm が実行中の VM の Eviction をノード障害として処理すると
 
 ## Step 2. テンプレートから `htcspot` を作る
 
-すでに `htcspot` を作成済みなら、手順 4 の確認から進めます。
+すでに `htcspot` を作成済みなら、手順4 の確認から進めます。
 
 1. 管理端末で、現在のクラスタに使ったテンプレートの原本を用意し、コピーを `modified-slurm.txt` として編集します。
 2. 対象の `[cluster ...]` 内で、既存の `[[nodearray htc]]` と同じ階層に次を追加します。
@@ -102,13 +102,13 @@ Slurm が実行中の VM の Eviction をノード障害として処理すると
 
 ## Step 5. 管理者：Scheduler で再実行回数を制御する
 
-`htcspot` の通常のバッチジョブを定期的に確認します。`Restarts` が設定値に達したら、Slurm の [`scontrol update ... Requeue=0`](https://slurm.schedmd.com/scontrol.html#OPT_Requeue) で、そのジョブの次回以降の自動 requeue を無効にします。設定値が `3` なら、初回は数えず、**3回目の再実行は止めません**。`htc` やクラスタ全体の `JobRequeue` は変更しません。この例では、ジョブ配列、異種ジョブ、複数のパーテーションを指定したジョブは対象外です。
+`htcspot` の通常のバッチジョブを定期的に確認します。`Restarts` が設定値に達したら、Slurm の [`scontrol update ... Requeue=0`](https://slurm.schedmd.com/scontrol.html#OPT_Requeue) で、そのジョブの次回以降の自動 requeue を無効にします。例えば、設定値が `3` なら、初回は数えず、**3回目の再実行まで行う動作になります。**。`htc` やクラスタ全体の `JobRequeue` は変更しません。この例では、ジョブ配列、異種ジョブ、複数のパーテーションを指定したジョブは対象外です。
 
 > **厳密な上限ではありません。** 監視で設定を変更する前に再度 Eviction されると、4回目の requeue が先に起きることがあります。監視はすでにキューに戻ったジョブを取り消しません。また、`Restarts` には Eviction 以外の再実行も含まれます。この方式は、Azure の Eviction だけを数えたり、4回目のキュー戻しを確実に防いだりするものではありません。
 
 ### 5.1 Scheduler に設定ファイルと監視スクリプトを置く
 
-以下は Ubuntu の **Scheduler ノードだけ**で実行します。旧方式の Cluster-Init は不要です。
+以下は Ubuntu の **Scheduler ノード**で実行します。
 
 1. `command -v squeue scontrol` でコマンドの場所を確認します。次のコマンドで `JOBID`、`PARTITION`、`BATCH_FLAG`、`REQUEUE`、`RESTART_COUNT` の列が表示されることを確認します。`RESTART_COUNT` が `scontrol show job` の `Restarts` に相当します。
 
@@ -232,4 +232,3 @@ Slurm が実行中の VM の Eviction をノード障害として処理すると
 ## 運用に入れる前に
 
 - 再実行は処理の途中から再開するわけではありません。長時間ジョブは共有ストレージにチェックポイントを書き、再起動時に読み込めるようにします。成果物の上書きや外部への二重書き込みにも注意します。
-- 旧方式を導入済みでも、この手順では `spot-retry.py`、`spot-retry.ini` は使いません。**旧監視コマンドと標準方式を同じジョブに併用しません。** Cluster-Init から旧方式を外す場合は、追加した `slurm-spot-retry` の割り当てだけを外し、既存の `slurm:scheduler` は残します。
